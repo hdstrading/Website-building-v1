@@ -125,7 +125,8 @@
     ['finalpay', 'Final Pay', '🧾'],
     ['bir', 'BIR Forms', '📄'],
     ['settings', 'Statutory Settings', '⚙️'],
-    ['backup', 'Backup & Data', '💾']
+    ['backup', 'Backup & Data', '💾'],
+    ['mypayslips', 'My Payslips', '📃']
   ];
 
   // Auditors (3rd-party, read-only) see only the report views + the leave calendar.
@@ -139,6 +140,9 @@
         if (!IS_ONLINE) return false;                 // server-backed views: online only
         if (v[0] === 'finalpay') return PH.role === 'superadmin' || PH.role === 'admin_payroll';
       }
+      // Personal payslips for staff who use the admin app (payroll admins &
+      // finance). Super admins and auditors (3rd-party) have no payslips.
+      if (v[0] === 'mypayslips') return IS_ONLINE && (PH.role === 'admin_payroll' || PH.role === 'finance');
       return true;
     });
   }
@@ -191,7 +195,8 @@
       finalpay: viewFinalPay,
       bir: viewBIR,
       settings: viewSettings,
-      backup: viewBackup
+      backup: viewBackup,
+      mypayslips: viewMyPayslips
     })[state.view](v);
   }
 
@@ -1675,6 +1680,43 @@
   function printPayslips(list, period) {
     printHTML('Payslips — ' + period.name,
       list.map(function (r) { return payslipHTML(r, period); }).join('<div class="page-break"></div>'));
+  }
+
+  /* ===================== MY PAYSLIPS (own payslips, admin-app staff) ===========
+   * Payroll admins and finance staff use the admin app, so their own payslips
+   * aren't on the employee portal. This view fetches /api/me/payslips (keyed to
+   * the signed-in user's linked 201 record) and shows them with the normal
+   * payslip layout. Super admins and auditors are gated out in visibleViews(). */
+  function viewMyPayslips(v) {
+    v.innerHTML = card('My Payslips', '<p class="muted">Loading…</p>');
+    fetch('/api/me/payslips', { headers: { 'Content-Type': 'application/json' } })
+      .then(function (r) { return r.json(); })
+      .then(function (j) { renderMyPayslips(v, j || {}); })
+      .catch(function () { v.innerHTML = card('My Payslips', '<p class="muted">Could not load your payslips.</p>'); });
+  }
+  function renderMyPayslips(v, j) {
+    var slips = (j && j.payslips) || [];
+    if (!slips.length) {
+      v.innerHTML = card('My Payslips',
+        '<p class="muted">You have no finalized payslips yet. Your own payslips appear here once your payroll is finalized. ' +
+        'If you expect one and it is missing, make sure your login is linked to your employee (201) record ' +
+        '(a central admin can do this under <b>Users &amp; Access → Link 201</b>).</p>');
+      return;
+    }
+    var rows = slips.map(function (x, i) {
+      var r = x.result, p = x.period;
+      var ack = x.ack ? ' <span class="badge ' + (x.ack.status === 'accepted' ? 'badge-ok' : 'badge-draft') + '">' + esc(x.ack.status) + '</span>' : '';
+      return '<tr><td>' + esc(p.name) + '<div class="sub">' + esc(p.startDate || '') + ' – ' + esc(p.endDate || '') + '</div></td>' +
+        '<td class="num">' + money(r.netPay) + '</td><td>' + esc(p.payDate || '—') + ack + '</td>' +
+        '<td class="row-actions"><button class="btn-sm" data-myslip="' + i + '">View / Print</button></td></tr>';
+    }).join('');
+    v.innerHTML = card('My Payslips',
+      '<p class="muted">Your own payslip for each finalized cut-off. Click to view and print it.</p>' +
+      '<table class="tbl"><thead><tr><th>Period</th><th class="num">Net Pay</th><th>Pay Date</th><th></th></tr></thead><tbody>' +
+      rows + '</tbody></table>');
+    v.querySelectorAll('[data-myslip]').forEach(function (btn) {
+      btn.addEventListener('click', function () { var x = slips[+btn.dataset.myslip]; if (x) showPayslip(x.result, x.period); });
+    });
   }
 
   function exportRunCSV(period, results) {
