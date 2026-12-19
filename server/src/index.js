@@ -96,9 +96,10 @@ function scopeCompanyData(data, locationId) {
     otApprovals: otA
   });
 }
-// Merge a scoped user's submitted (single-location) document back into the full
-// stored document, so a scoped save only ever touches THEIR location. Periods,
-// payrolls, settings and statutory config are never changed by a scoped user.
+// Merge a scoped user's submitted document back into the full stored document, so
+// a scoped save only ever touches THEIR location's employee data (plus shared and
+// own-location periods/payrolls). Other locations' data, and central settings /
+// statutory config, are never changed by a scoped user.
 function mergeScopedCompanyData(stored, submitted, locationId) {
   const merged = JSON.parse(JSON.stringify(stored));
   // Force submitted employees to stay in this location (can't be moved out).
@@ -133,14 +134,17 @@ function mergeScopedCompanyData(stored, submitted, locationId) {
   Object.keys(stored.otApprovals || {}).forEach(function (empId) { if (!scope[empId]) otA[empId] = stored.otApprovals[empId]; });
   Object.keys(submitted.otApprovals || {}).forEach(function (empId) { if (scope[empId]) otA[empId] = submitted.otApprovals[empId]; });
   merged.otApprovals = otA;
-  // Periods: a scoped admin manages only THEIR location's periods (new periods
-  // are tagged with their locationId). Other-location and shared (no locationId)
-  // periods are preserved from storage untouched — a scoped save can neither drop
-  // nor alter them — while the admin's own branch periods (drafts AND finalized)
-  // persist. Without this, a branch admin's periods vanished on save and never
-  // reached the superadmin or employees.
-  const subPeriods = (submitted.periods || []).filter(function (p) { return p.locationId === locationId; });
-  merged.periods = (stored.periods || []).filter(function (p) { return p.locationId !== locationId; }).concat(subPeriods);
+  // Periods are company-wide scheduling. A scoped admin receives the full period
+  // list and may create, edit, finalize or remove SHARED (no locationId) periods
+  // and their OWN location's periods — those changes persist. Periods belonging to
+  // ANOTHER location are preserved untouched from storage, so a scoped save can
+  // neither drop nor alter another branch's periods. (Previously only own-location
+  // periods survived, so a scoped admin editing or finalizing a superadmin-created
+  // shared period had it silently discarded — it reverted to draft on refresh, and
+  // a newly created period that wasn't tagged with their location vanished.)
+  const keepOtherPeriods = (stored.periods || []).filter(function (p) { return p.locationId && p.locationId !== locationId; });
+  const subManagedPeriods = (submitted.periods || []).filter(function (p) { return !p.locationId || p.locationId === locationId; });
+  merged.periods = keepOtherPeriods.concat(subManagedPeriods);
   // Finalized payroll snapshots merge per-employee, exactly like dtr/adjustments,
   // so a branch's finalized runs persist without touching other branches' snapshots.
   merged.payrolls = mergeMap(stored.payrolls, submitted.payrolls);
