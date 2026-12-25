@@ -2990,15 +2990,29 @@ function notifyHrOfThread(fromUser, fromName) {
       .forEach(function (a) { if (a.id !== fromUser.id) notify(a.id, 'hr', 'New HR message', (fromName || 'An employee') + ' sent a message in Talk to HR.'); });
   } catch (e) { /* non-fatal */ }
 }
-// Email HR the new message so they can reply straight from their inbox. The
-// subject token [HRT-<userId>] lets the inbound poller match the reply back to
-// this employee's thread; HR must keep it in the reply subject.
+// Recipients for a Talk-to-HR notification: every payroll admin's own inbox
+// (so whoever is online sees it first) plus the shared HR mailbox. De-duplicated.
+function hrNotifyRecipients() {
+  var set = {};
+  var shared = normEmail(hrContactEmail()); if (shared) set[shared] = true;
+  try {
+    db.prepare("SELECT email FROM users WHERE status = 'active' AND role IN ('superadmin','admin_payroll') AND email IS NOT NULL AND email != ''").all()
+      .forEach(function (u) { var e = normEmail(u.email); if (e) set[e] = true; });
+  } catch (e) { /* ignore */ }
+  return Object.keys(set);
+}
+// Email HR the new message so they can reply straight from their inbox. Goes to
+// each payroll admin individually + the shared HR mailbox. The subject token
+// [HRT-<userId>] lets the inbound poller match the reply back to this employee's
+// thread; replies funnel to the HR mailbox (Reply-To) and HR must keep the token.
 function emailHrOfThread(fromUser, fromName, msgText) {
   if (!mailer.configured()) return;
+  var recipients = hrNotifyRecipients();
+  if (!recipients.length) return;
   var token = '[HRT-' + fromUser.id + ']';
   var bodyText = msgText && msgText.trim() ? msgText.trim() : '(payslip photo attached — open the app to view it)';
   mailer.sendMail({
-    to: hrContactEmail(),
+    to: recipients.join(', '),
     replyTo: hrContactEmail(),
     subject: token + ' Talk to HR — new message from ' + fromName,
     text: fromName + ' sent a message in Talk to HR:\n\n' + bodyText +
