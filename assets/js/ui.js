@@ -3353,7 +3353,20 @@
           }).join('') + '</tbody></table>',
           '<button class="btn" id="saveCfg">Save Rate Changes</button>' +
           '<button class="btn-sm btn-danger" id="resetCfg">Reset to Default Rates</button>') +
-        '</div></details>';
+        '</div></details>' +
+      (IS_ONLINE ? card('HR Assistant — Maxxie (employee chatbot)',
+        '<p class="muted">The knowledge base Maxxie uses when answering employees. Leave blank to use the built-in HDS policy summary; paste your Employee Handbook / policy text here to override or extend it. ' +
+        'Maxxie only ever sees the asking employee\'s <b>own</b> payroll data — never another employee\'s — and for payslip concerns it points them to the Dispute button. ' +
+        'The AI key itself is set on the server (<code>HR_ASSISTANT_API_KEY</code>); the model can be set with <code>HR_ASSISTANT_MODEL</code>.</p>' +
+        (IS_SCOPED ? '<p class="muted">Managed centrally — ask a central (all-locations) admin to edit the HR knowledge base.</p>'
+          : '<textarea id="hrHandbook" rows="10" style="width:100%;box-sizing:border-box" placeholder="(Using the built-in default HDS policy. Paste handbook text here to override it.)">' + esc(S.db.meta.hrHandbook || '') + '</textarea>'),
+        (IS_SCOPED ? '' : '<button class="btn" id="saveHrHandbook">Save HR Knowledge Base</button>')) : '');
+
+    var hrHb = v.querySelector('#saveHrHandbook');
+    if (hrHb) hrHb.addEventListener('click', function () {
+      S.db.meta.hrHandbook = (v.querySelector('#hrHandbook').value || '').trim();
+      S.save(); toast('HR knowledge base saved.');
+    });
 
     v.querySelector('#saveCo').addEventListener('click', function () {
       v.querySelectorAll('[data-co]').forEach(function (inp) { comp[inp.dataset.co] = inp.value; });

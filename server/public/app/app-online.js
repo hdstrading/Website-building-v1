@@ -72,7 +72,7 @@
     ov.className = 'acc-overlay';
     var isSuper = (window.__COMPANY__ && window.__COMPANY__.role === 'superadmin');
     ov.innerHTML = '<div class="acc-modal"><div class="acc-head"><b>Users &amp; Access</b><button class="acc-x">✕</button></div>' +
-      '<div class="acc-tabs"><a class="active" data-at="approvals">Approvals</a><a data-at="users">All Users</a><a data-at="leave">Leave Requests</a><a data-at="overtime">Overtime</a><a data-at="wfh">WFH / Field</a><a data-at="loans">Loan Requests</a><a data-at="pcr">201 Changes</a><a data-at="documents">Documents</a><a data-at="bulletins">Bulletins</a><a data-at="payslips">Payslip Sign-off</a>' +
+      '<div class="acc-tabs"><a class="active" data-at="approvals">Approvals</a><a data-at="users">All Users</a><a data-at="leave">Leave Requests</a><a data-at="overtime">Overtime</a><a data-at="wfh">WFH / Field</a><a data-at="loans">Loan Requests</a><a data-at="pcr">201 Changes</a><a data-at="documents">Documents</a><a data-at="bulletins">Bulletins</a><a data-at="payslips">Payslip Sign-off</a><a data-at="hrchats">HR Chats</a>' +
       (isSuper ? '<a data-at="history">History</a>' : '') + '</div>' +
       '<div class="acc-body" id="acc-body">Loading…</div></div>';
     document.body.appendChild(ov);
@@ -102,7 +102,40 @@
       if (tab === 'bulletins') return renderBulletins();
       if (tab === 'payslips') return api('/api/admin/payslip-acks').then(function (r) { renderPayslipAcks((r.body || {}).acks || []); });
       if (tab === 'history') return api('/api/admin/audit-log').then(function (r) { renderHistory((r.body || {}).entries || []); });
+      if (tab === 'hrchats') return api('/api/admin/hr-chats').then(function (r) { renderHrChats((r.body || {}).chats || []); });
       return api('/api/admin/users').then(function (r) { (tab === 'approvals' ? renderApprovals : renderUsers)(r.body.users || []); });
+    }
+
+    // HR - Maxxie conversations, for HR review. Lists employees who have chatted;
+    // click to read that employee's transcript (only that employee's own chat).
+    function renderHrChats(chats) {
+      if (!chats.length) { body.innerHTML = '<p class="acc-muted">No HR-Maxxie conversations yet. (If Maxxie isn\'t enabled, set HR_ASSISTANT_API_KEY on the server.)</p>'; return; }
+      body.innerHTML = '<p class="acc-muted">Employees who have chatted with HR-Maxxie. Click to read the conversation. Each employee only ever sees their own chat.</p>' +
+        '<table class="acc-tbl"><thead><tr><th>Employee</th><th>Messages</th><th>Last activity</th><th></th></tr></thead><tbody>' +
+        chats.map(function (c) {
+          return '<tr data-uid="' + c.user_id + '"><td>' + esc(c.full_name || c.email) + (c.employee_code ? ' <span class="acc-muted">' + esc(c.employee_code) + '</span>' : '') +
+            '</td><td>' + c.n + '</td><td>' + esc(String(c.last_at || '').replace('T', ' ').slice(0, 16)) + '</td>' +
+            '<td class="acc-actions"><button class="acc-btn hc-view">View</button></td></tr>';
+        }).join('') + '</tbody></table>';
+      body.querySelectorAll('tr[data-uid]').forEach(function (tr) {
+        tr.querySelector('.hc-view').onclick = function () {
+          api('/api/admin/hr-chats/' + tr.dataset.uid).then(function (r) {
+            var d = r.body || {}, u = d.user || {}, msgs = d.messages || [];
+            var ov2 = document.createElement('div'); ov2.className = 'acc-overlay';
+            ov2.innerHTML = '<div class="acc-modal" style="max-width:640px"><div class="acc-head"><b>HR-Maxxie — ' + esc(u.full_name || u.email || '') + '</b><button class="acc-x">✕</button></div>' +
+              '<div class="acc-body">' + (msgs.length ? msgs.map(function (m) {
+                var mine = m.role === 'user';
+                return '<div style="margin:6px 0;display:flex;' + (mine ? 'justify-content:flex-end' : 'justify-content:flex-start') + '">' +
+                  '<div style="max-width:82%;padding:8px 10px;border-radius:12px;white-space:pre-wrap;word-break:break-word;font-size:13px;' +
+                  (mine ? 'background:#0e2138;color:#fff' : 'background:#f1f5f9;color:#111') + '">' + esc((m.content || '') + (m.has_image ? ' 📎' : '')) +
+                  '<div style="font-size:10px;opacity:.6;margin-top:3px">' + esc(String(m.created_at || '').replace('T', ' ').slice(0, 16)) + '</div></div></div>';
+              }).join('') : '<p class="acc-muted">No messages.</p>') + '</div></div>';
+            document.body.appendChild(ov2);
+            ov2.querySelector('.acc-x').onclick = function () { ov2.remove(); };
+            ov2.addEventListener('click', function (e) { if (e.target === ov2) ov2.remove(); });
+          });
+        };
+      });
     }
 
     function renderApprovals(users) {

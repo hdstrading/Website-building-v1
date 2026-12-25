@@ -241,6 +241,19 @@ CREATE TABLE IF NOT EXISTS final_pay (
   created_at TEXT NOT NULL DEFAULT (datetime('now'))
 );
 CREATE INDEX IF NOT EXISTS idx_finalpay_code ON final_pay(employee_code);
+
+-- HR chatbot ("HR - Maxxie") conversation log, per employee. Saved so HR can
+-- review concerns; visible to admins only, never to other employees.
+CREATE TABLE IF NOT EXISTS hr_chat_messages (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  employee_code TEXT,
+  role TEXT NOT NULL,                       -- user | assistant
+  content TEXT NOT NULL,
+  has_image INTEGER NOT NULL DEFAULT 0,     -- the employee attached a payslip photo
+  created_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+CREATE INDEX IF NOT EXISTS idx_hrchat_user ON hr_chat_messages(user_id, id);
 `);
 
 // Authenticator-app (TOTP) 2FA, used for self-service password reset.
