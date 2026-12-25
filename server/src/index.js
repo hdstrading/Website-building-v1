@@ -8,6 +8,8 @@ const cookieParser = require('cookie-parser');
 const { db, emptyCompanyData } = require('./db');
 const A = require('./auth');
 const mailer = require('./mailer');
+const inbound = require('./inbound-mail');
+function escapeHtml(s) { return String(s == null ? '' : s).replace(/[&<>"]/g, function (c) { return ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]; }); }
 const engine = require('./payroll-engine');
 const totp = require('./totp');
 
@@ -2988,6 +2990,24 @@ function notifyHrOfThread(fromUser, fromName) {
       .forEach(function (a) { if (a.id !== fromUser.id) notify(a.id, 'hr', 'New HR message', (fromName || 'An employee') + ' sent a message in Talk to HR.'); });
   } catch (e) { /* non-fatal */ }
 }
+// Email HR the new message so they can reply straight from their inbox. The
+// subject token [HRT-<userId>] lets the inbound poller match the reply back to
+// this employee's thread; HR must keep it in the reply subject.
+function emailHrOfThread(fromUser, fromName, msgText) {
+  if (!mailer.configured()) return;
+  var token = '[HRT-' + fromUser.id + ']';
+  var bodyText = msgText && msgText.trim() ? msgText.trim() : '(payslip photo attached — open the app to view it)';
+  mailer.sendMail({
+    to: hrContactEmail(),
+    replyTo: hrContactEmail(),
+    subject: token + ' Talk to HR — new message from ' + fromName,
+    text: fromName + ' sent a message in Talk to HR:\n\n' + bodyText +
+      '\n\n— Reply to this email to answer them inside the payroll app. Keep "' + token + '" in the subject so your reply is matched. Or open the app → Users & Access → Talk to HR.',
+    html: '<p><b>' + escapeHtml(fromName) + '</b> sent a message in <b>Talk to HR</b>:</p>' +
+      '<blockquote style="border-left:3px solid #ccc;padding-left:10px;color:#333">' + escapeHtml(bodyText).replace(/\n/g, '<br>') + '</blockquote>' +
+      '<p><b>Reply to this email</b> to answer them inside the payroll app (keep <code>' + token + '</code> in the subject), or open the app → <b>Users &amp; Access → Talk to HR</b>.</p>'
+  }).catch(function (e) { console.error('[HR thread email] failed:', e.message); });
+}
 
 // Employee: read own thread (marks HR replies as read for the employee).
 app.get('/api/me/hr-thread', A.requireAuth, (req, res) => {
@@ -3009,6 +3029,7 @@ app.post('/api/me/hr-thread', A.requireAuth, (req, res) => {
     .run(req.user.id, 'employee', req.user.id, nm, msg || '(payslip photo attached)', img ? img.mime : null, img ? img.b64 : null);
   db.prepare("UPDATE hr_threads SET status='open', last_sender='employee', hr_unread = hr_unread + 1, emp_unread = 0, updated_at = datetime('now') WHERE user_id = ?").run(req.user.id);
   notifyHrOfThread(req.user, nm);
+  emailHrOfThread(req.user, nm, msg);
   res.json({ ok: true });
 });
 // Employee: view an image they attached (own messages only).
@@ -3125,6 +3146,22 @@ seedSuperadmin();
 // idempotent (deterministic period ids + one-time flags), so extra runs are safe.
 setTimeout(runDailyJobs, 4000);
 setInterval(runDailyJobs, 6 * 60 * 60 * 1000);
+
+// Reply-by-email: ingest HR email replies ([HRT-<userId>] subject token) into the
+// matching Talk-to-HR thread. Only replies from HR/admin senders are accepted.
+inbound.startInboundMailPoller(async function (reply) {
+  if (!reply || !reply.text) return;
+  const allowed = reply.fromEmail === normEmail(hrContactEmail()) ||
+    !!db.prepare("SELECT 1 FROM users WHERE lower(email) = ? AND status = 'active' AND role IN ('superadmin','admin_payroll','supervisor')").get(reply.fromEmail);
+  if (!allowed) { console.warn('[inbound mail] ignored reply from non-HR sender:', reply.fromEmail); return; }
+  const target = db.prepare('SELECT id, employee_code FROM users WHERE id = ?').get(reply.userId);
+  if (!target) return;
+  ensureHrThread(target.id, target.employee_code);
+  db.prepare("INSERT INTO hr_thread_messages (user_id, sender, sender_user_id, sender_name, content) VALUES (?,?,?,?,?)")
+    .run(target.id, 'hr', null, (reply.fromName || 'HR') + ' (email)', String(reply.text).slice(0, 4000));
+  db.prepare("UPDATE hr_threads SET status='open', last_sender='hr', emp_unread = emp_unread + 1, hr_unread = 0, updated_at = datetime('now') WHERE user_id = ?").run(target.id);
+  notify(target.id, 'hr', 'HR replied to you', 'The HR team replied to your message. Open "Ask HR-Maxxie" → "Talk to HR Team" to read it.');
+}, 120000);
 
 const PORT = process.env.PORT || 3000;
 app.listen(PORT, () => console.log('PH Payroll server listening on port ' + PORT));

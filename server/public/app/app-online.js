@@ -42,6 +42,22 @@
   }
 
   function esc(s) { return String(s == null ? '' : s).replace(/[&<>"]/g, function (c) { return ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]; }); }
+  // Open a printable transcript window (the admin can Save as PDF / print to keep
+  // a record). `who(m)` returns the display name for a message's sender.
+  function printTranscript(title, msgs, who) {
+    var rows = (msgs || []).map(function (m) {
+      return '<div style="margin:10px 0"><div style="font-size:11px;color:#555"><b>' + esc(who(m)) + '</b> · ' +
+        esc(String(m.created_at || '').replace('T', ' ').slice(0, 16)) + '</div>' +
+        '<div style="white-space:pre-wrap;word-break:break-word">' + esc(m.content || '') + (m.has_image ? '  [payslip photo attached]' : '') + '</div></div>';
+    }).join('');
+    var html = '<!doctype html><html><head><meta charset="utf-8"><title>' + esc(title) + '</title></head>' +
+      '<body style="font-family:Arial,Helvetica,sans-serif;max-width:720px;margin:24px auto;color:#111">' +
+      '<h2 style="margin:0 0 2px">' + esc(title) + '</h2>' +
+      '<div style="color:#555;font-size:12px">Transcript generated ' + new Date().toLocaleString() + ' — HDS Trading OPC, confidential HR record.</div><hr>' +
+      (rows || '<p>No messages.</p>') + '</body></html>';
+    var w = window.open('', '_blank'); if (!w) { alert('Please allow pop-ups to print/save the transcript.'); return; }
+    w.document.write(html); w.document.close(); w.focus(); setTimeout(function () { w.print(); }, 300);
+  }
   // Count of open (unresolved) payslip disputes, shown as a red badge on the
   // "Users & Access" button so they are noticed without hunting through tabs.
   function refreshDisputeBadge() {
@@ -155,7 +171,7 @@
           '<div style="display:flex;gap:6px;margin-top:8px;align-items:flex-end">' +
           '<textarea id="ti-input" rows="2" placeholder="Reply to ' + esc(u.full_name || 'employee') + '..." style="flex:1;padding:8px;box-sizing:border-box"></textarea>' +
           '<button class="acc-btn" id="ti-send">Send</button></div>' +
-          '<div style="margin-top:6px"><button class="acc-btn ghost" id="ti-resolve">Mark resolved</button> <span id="ti-msg" class="acc-muted"></span></div></div></div>';
+          '<div style="margin-top:6px"><button class="acc-btn ghost" id="ti-print">🖨 Transcript</button> <button class="acc-btn ghost" id="ti-resolve">Mark resolved</button> <span id="ti-msg" class="acc-muted"></span></div></div></div>';
         document.body.appendChild(ov2);
         var logEl = ov2.querySelector('#ti-log'); logEl.scrollTop = logEl.scrollHeight;
         ov2.querySelector('.acc-x').onclick = function () { ov2.remove(); renderTab('hrinbox'); refreshHrBadge(); };
@@ -169,6 +185,11 @@
             if (!rr.ok || (rr.body && rr.body.error)) { m.textContent = (rr.body && rr.body.error) || 'Could not send.'; return; }
             msgs.push({ sender: 'hr', sender_name: 'You', content: txt, has_image: 0, created_at: new Date().toISOString() });
             ov2.querySelector('#ti-input').value = ''; logEl.innerHTML = bubbles(); logEl.scrollTop = logEl.scrollHeight;
+          });
+        };
+        ov2.querySelector('#ti-print').onclick = function () {
+          printTranscript('Talk to HR — ' + (u.full_name || u.email || ''), msgs, function (m) {
+            return m.sender === 'hr' ? (m.sender_name || 'HR') : (m.sender === 'system' ? 'System' : (u.full_name || 'Employee'));
           });
         };
         ov2.querySelector('#ti-resolve').onclick = function () {
@@ -200,10 +221,14 @@
                   '<div style="max-width:82%;padding:8px 10px;border-radius:12px;white-space:pre-wrap;word-break:break-word;font-size:13px;' +
                   (mine ? 'background:#0e2138;color:#fff' : 'background:#f1f5f9;color:#111') + '">' + esc((m.content || '') + (m.has_image ? ' 📎' : '')) +
                   '<div style="font-size:10px;opacity:.6;margin-top:3px">' + esc(String(m.created_at || '').replace('T', ' ').slice(0, 16)) + '</div></div></div>';
-              }).join('') : '<p class="acc-muted">No messages.</p>') + '</div></div>';
+              }).join('') : '<p class="acc-muted">No messages.</p>') +
+              '<div style="margin-top:8px"><button class="acc-btn ghost" id="mc-print">🖨 Print / Save transcript</button></div></div></div>';
             document.body.appendChild(ov2);
             ov2.querySelector('.acc-x').onclick = function () { ov2.remove(); };
             ov2.addEventListener('click', function (e) { if (e.target === ov2) ov2.remove(); });
+            ov2.querySelector('#mc-print').onclick = function () {
+              printTranscript('HR-Maxxie — ' + (u.full_name || u.email || ''), msgs, function (m) { return m.role === 'assistant' ? 'HR-Maxxie' : (u.full_name || 'Employee'); });
+            };
           });
         };
       });

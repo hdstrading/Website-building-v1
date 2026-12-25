@@ -32,7 +32,9 @@ async function sendMail(opts) {
     return { skipped: true };
   }
   const from = process.env.SMTP_FROM || process.env.SMTP_USER || 'no-reply@ph-payroll';
-  return t.sendMail({ from: from, to: opts.to, subject: opts.subject, html: opts.html, text: opts.text });
+  const msg = { from: from, to: opts.to, subject: opts.subject, html: opts.html, text: opts.text };
+  if (opts.replyTo) msg.replyTo = opts.replyTo;
+  return t.sendMail(msg);
 }
 
 module.exports = { configured, sendMail };

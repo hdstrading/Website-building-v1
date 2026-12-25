@@ -16,7 +16,9 @@
     "better-sqlite3": "^11.3.0",
     "cookie-parser": "^1.4.6",
     "express": "^4.19.2",
+    "imapflow": "^1.0.198",
     "jsonwebtoken": "^9.0.2",
+    "mailparser": "^3.7.1",
     "nodemailer": "^9.0.3"
   }
 }
