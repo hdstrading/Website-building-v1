@@ -254,6 +254,30 @@ CREATE TABLE IF NOT EXISTS hr_chat_messages (
   created_at TEXT NOT NULL DEFAULT (datetime('now'))
 );
 CREATE INDEX IF NOT EXISTS idx_hrchat_user ON hr_chat_messages(user_id, id);
+
+-- "Talk to HR" — a direct conversation between an employee and the HR team,
+-- inside the app (what Maxxie escalates to). One channel per employee.
+CREATE TABLE IF NOT EXISTS hr_threads (
+  user_id INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+  employee_code TEXT,
+  status TEXT NOT NULL DEFAULT 'open',       -- open | resolved
+  last_sender TEXT,                          -- employee | hr | system
+  hr_unread INTEGER NOT NULL DEFAULT 0,      -- unread by HR
+  emp_unread INTEGER NOT NULL DEFAULT 0,     -- unread by the employee
+  created_at TEXT NOT NULL DEFAULT (datetime('now')),
+  updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+CREATE TABLE IF NOT EXISTS hr_thread_messages (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,  -- the employee the thread belongs to
+  sender TEXT NOT NULL,                       -- employee | hr | system
+  sender_user_id INTEGER,
+  sender_name TEXT,
+  content TEXT NOT NULL DEFAULT '',
+  image_mime TEXT, image_data TEXT,           -- optional attached payslip photo (base64)
+  created_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+CREATE INDEX IF NOT EXISTS idx_hrthread_msg ON hr_thread_messages(user_id, id);
 `);
 
 // Authenticator-app (TOTP) 2FA, used for self-service password reset.
