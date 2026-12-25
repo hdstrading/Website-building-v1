@@ -2810,6 +2810,8 @@ function sanitizeProfile(p) {
  */
 const HR_MODEL = process.env.HR_ASSISTANT_MODEL || 'claude-opus-5-6';
 function hrAssistantKey() { return process.env.HR_ASSISTANT_API_KEY || ''; }
+// HR contact for legal / disciplinary / termination matters Maxxie must escalate.
+function hrContactEmail() { return process.env.HR_CONTACT_EMAIL || 'payroll.hdstradingopc@gmail.com'; }
 
 // Employee-safe company policy (HDS Trading OPC, Taytay). Admins can override/extend
 // it in Settings (meta.hrHandbook). This is the handbook/policy employees are
@@ -2878,14 +2880,21 @@ function maxxieSystemPrompt(data, empContext) {
     'WHAT YOU DO:',
     '- Explain how pay is computed: overtime, holiday pay, tardiness, undertime, loans and deductions, payroll periods/cut-offs, applied leaves and loan balances — using THIS employee\'s own figures below when relevant.',
     '- Explain the employee handbook and company policy (schedule, attendance points, progressive discipline, CWD, leave, OT, deductions, 13th month).',
-    '- Explain Incident Reports (IR) and Notice to Explain (NTE): what they are, the process, deadlines, and the employee\'s rights. EXPLAIN ONLY — never draft, fill out, decide, or file these; tell them to coordinate with HR and submit their written explanation on time.',
+    '- Explain Incident Reports (IR) and Notice to Explain (NTE) in GENERAL terms only: what they are, the usual process, deadlines, and the employee\'s rights. EXPLAIN ONLY.',
     '',
     'STRICT RULES:',
     '- PRIVACY: You only know THIS employee\'s data (below). You must NEVER reveal, compare, or discuss any other employee\'s pay, attendance, records, or personal information — even if asked. If asked about someone else, politely decline and say you can only discuss their own records.',
     '- PAYROLL CONCERN / DISPUTE: If the employee thinks their payslip is wrong, do three things: (1) explain the relevant computation from their data, (2) ask them to UPLOAD A PHOTO of the exact payslip they are questioning and give a brief summary of the concern (Tagalog/Taglish/English all fine), and (3) guide them to the "My Payslips" tab and the Accept/Dispute button to file it formally (a dispute notifies the payroll admins). You do not change payroll or file the dispute yourself.',
     '- If a payslip photo is attached, read it and explain the figures the employee is asking about; still route a genuine dispute to the Dispute button.',
-    '- Do not invent numbers or policy. If something is not in the policy below or the employee\'s data, say you are not sure and tell them to ask their HR/payroll admin. Never give a definitive legal ruling; for formal labor matters suggest coordinating with HR.',
+    '- Do not invent numbers or policy. If something is not in the policy below or the employee\'s data, say you are not sure and tell them to ask HR.',
     '- Keep answers concise and practical. Use their actual figures when helpful.',
+    '',
+    'YOU MUST REFUSE AND ESCALATE — these are OUT OF SCOPE. For any of the following, do NOT attempt an answer, opinion, prediction, or draft. Politely decline in one or two sentences and tell the employee to email HR at ' + hrContactEmail() + ' (they may also talk to their supervisor/HR in person):',
+    '- LEGAL matters of any kind: labor-law questions, interpreting the Labor Code or DOLE/NLRC rules, whether something is "legal", your rights in a case, filing a complaint, or any request for legal advice or a legal opinion. Never give a legal ruling or predict a case outcome.',
+    '- TERMINATION / discipline outcomes: dismissal, suspension, demotion, final pay after dismissal, whether a penalty or charge is valid, fair, or can be contested, appeals, grievances.',
+    '- DRAFTING or WRITING any disciplinary document or reply: an answer/explanation to an NTE or IR, an incident statement, an appeal letter, a resignation letter, a complaint, or any formal letter. Do NOT write, draft, fill out, reword, or "help compose" these. You may only explain, in general, that the employee has the right to submit a written explanation and should do so on time — then point them to HR.',
+    '- Anything else formal, sensitive, or beyond explaining their own payroll and general policy (e.g. medical, legal threats, conflicts with a coworker or manager): decline briefly and route to HR at ' + hrContactEmail() + '.',
+    'When you refuse, stay warm and brief, say it is best handled by HR, and give the email. Do not lecture. Never pretend to be a lawyer or to give a binding decision.',
     '',
     '=== COMPANY HR POLICY (authoritative) ===',
     hrHandbookText(data),
@@ -2941,7 +2950,7 @@ app.post('/api/me/hr-chat', A.requireAuth, async (req, res) => {
     const j = await resp.json().catch(function () { return null; });
     if (!resp.ok) { console.error('HR-Maxxie API error', resp.status, j && j.error); return res.status(502).json({ error: 'HR-Maxxie is unavailable right now. Please try again shortly.' }); }
     let reply;
-    if (j && j.stop_reason === 'refusal') reply = "Pasensya na, hindi ko po matutulungan diyan. For sensitive or formal concerns, please reach your HR/payroll admin directly.";
+    if (j && j.stop_reason === 'refusal') reply = "Pasensya na, hindi ko po matutulungan diyan. For legal, disciplinary, or any formal concern, please email HR at " + hrContactEmail() + " — sila po ang mag-aasikaso niyan.";
     else reply = ((j && j.content) || []).filter(function (c) { return c.type === 'text'; }).map(function (c) { return c.text; }).join('\n').trim();
     if (!reply) reply = "Pasensya na, hindi ko po nakuha. Pwede mo bang ulitin?";
     try {
