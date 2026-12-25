@@ -22,7 +22,7 @@
         leavePolicy: { manualOpen: false, openDay: 21 },
         thirteenthPolicy: { deductTardiness: true } },
       employees: [], allowances: [], loans: [], periods: [],
-      dtr: {}, adjustments: {}, payrolls: {}, thirteenthMonth: {}, otApprovals: {}, statutoryConfig: null
+      dtr: {}, adjustments: {}, payrolls: {}, thirteenthMonth: {}, otApprovals: {}, holidays: [], statutoryConfig: null
     };
   }
 

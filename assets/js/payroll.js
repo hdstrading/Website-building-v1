@@ -65,7 +65,19 @@
     var isOutput = emp.employmentType === 'output';
     if (ctx.dtrDays && ctx.dtrDays.length) {
       var otPolicy = meta.overtime || null;
-      dtr = PH.dtr.computeDTR(ctx.dtrDays, r.hourly, {
+      // Company holiday calendar for this employee's location & period. Worked days
+      // that land on a holiday are upgraded (holiday premium); holiday dates the DTR
+      // doesn't already have are added as unworked-holiday rows (so the 100% regular
+      // holiday pay / DOLE rule applies). Only for DTR-paid staff — monthly staff
+      // with no DTR already have holidays built into their salary (handled below).
+      var holidayMap = PH.dtr.holidaysForPeriod(
+        (PH.storage && PH.storage.db && PH.storage.db.holidays) || [], emp.locationId, ctx.period);
+      var effDays = ctx.dtrDays.slice();
+      var seenDate = {}; effDays.forEach(function (d) { if (d && d.date) seenDate[d.date] = true; });
+      Object.keys(holidayMap).forEach(function (hd) { if (!seenDate[hd]) effDays.push({ date: hd, dayType: holidayMap[hd] }); });
+      effDays.sort(function (a, b) { return (a.date || '') < (b.date || '') ? -1 : ((a.date || '') > (b.date || '') ? 1 : 0); });
+      dtr = PH.dtr.computeDTR(effDays, r.hourly, {
+        holidays: holidayMap,
         // Field / output-based employees are paid per day worked (no time punches).
         outputBased: isOutput,
         defaultBreak: emp.schedBreakMins != null ? emp.schedBreakMins : 60,

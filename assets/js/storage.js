@@ -33,6 +33,7 @@
       payrolls: {},     // { periodId: { employeeId: computedResult } }
       thirteenthMonth: {}, // { year: { employeeId: { basicEarned, released } } }
       otApprovals: {},  // { employeeId: { 'YYYY-MM-DD': { before, after } } } authorized OT
+      holidays: [],     // [{ id, date, name, type:'regular'|'special', locationId }]
       statutoryConfig: null
     };
   }

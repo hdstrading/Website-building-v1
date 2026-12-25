@@ -125,6 +125,7 @@
     ['loans', 'Loans & Deductibles', '🏦'],
     ['payroll', 'Run Payroll', '🧮'],
     ['leavecal', 'Leave Calendar', '📅'],
+    ['holidays', 'Holiday Calendar', '🎌'],
     ['reports', 'Reports', '📑'],
     ['thirteenth', '13th Month Pay', '🎁'],
     ['finalpay', 'Final Pay', '🧾'],
@@ -148,6 +149,9 @@
       // Personal payslips for staff who use the admin app (payroll admins &
       // finance). Super admins and auditors (3rd-party) have no payslips.
       if (v[0] === 'mypayslips') return IS_ONLINE && (PH.role === 'admin_payroll' || PH.role === 'finance');
+      // Holiday calendar: offline (single-user) always; online only for the
+      // payroll managers. (Auditors are already limited to AUDITOR_VIEWS.)
+      if (v[0] === 'holidays') return !IS_ONLINE || PH.role === 'superadmin' || PH.role === 'admin_payroll';
       return true;
     });
   }
@@ -195,6 +199,7 @@
       loans: viewLoans,
       payroll: viewPayroll,
       leavecal: viewLeaveCalendar,
+      holidays: viewHolidays,
       reports: viewReports,
       thirteenth: viewThirteenth,
       finalpay: viewFinalPay,
@@ -1962,6 +1967,109 @@
     v.querySelector('#lcPrev').addEventListener('click', function () { leaveCalState.month = new Date(y, mo - 1, 1); drawLeaveCal(v); });
     v.querySelector('#lcNext').addEventListener('click', function () { leaveCalState.month = new Date(y, mo + 1, 1); drawLeaveCal(v); });
     v.querySelector('#lcPend').addEventListener('change', function (e) { leaveCalState.incPend = e.target.checked; drawLeaveCal(v); });
+  }
+
+  /* ===================== HOLIDAY CALENDAR ===================== */
+  var holidayState = { year: new Date().getFullYear() };
+  // Holidays are central company config, so only central admins (or the offline
+  // single-user app) edit them; a branch-locked admin sees them read-only.
+  function holidayCanEdit() { return !IS_SCOPED; }
+  // Holidays shown to this view: a branch admin sees National + their own branch
+  // (what actually applies to them); a central admin sees all.
+  function scopeHolidays(list) {
+    if (!IS_SCOPED) return list || [];
+    return (list || []).filter(function (h) { return !h.locationId || h.locationId === state.locationId; });
+  }
+  function viewHolidays(v) { renderHolidays(v); }
+  function renderHolidays(v) {
+    var year = holidayState.year;
+    var all = scopeHolidays(S.list('holidays')).filter(function (h) { return (h.date || '').slice(0, 4) === String(year); });
+    all.sort(function (a, b) { return (a.date || '') < (b.date || '') ? -1 : 1; });
+    var canEdit = holidayCanEdit();
+    var rows = all.length ? all.map(function (h) {
+      return '<tr><td>' + esc(h.date || '') + '<div class="sub">' + esc(weekdayName(h.date)) + '</div></td>' +
+        '<td>' + esc(h.name || '') + '</td>' +
+        '<td>' + (h.type === 'special' ? '<span class="badge">Special</span>' : '<span class="badge badge-ok">Regular</span>') + '</td>' +
+        '<td>' + (h.locationId ? esc(locationName(h.locationId) || h.locationId) : 'National') + '</td>' +
+        (canEdit ? '<td class="row-actions"><button class="btn-sm" data-hol-edit="' + h.id + '">Edit</button>' +
+          '<button class="btn-sm btn-danger" data-hol-del="' + h.id + '">Delete</button></td>' : '<td></td>') + '</tr>';
+    }).join('') : '<tr><td colspan="5" class="muted">No holidays set for ' + year + '.</td></tr>';
+    var years = []; for (var yy = year - 1; yy <= year + 1; yy++) years.push([String(yy), String(yy)]);
+
+    v.innerHTML = card('Holiday Calendar — ' + year +
+      (IS_SCOPED ? ' <span class="badge">' + esc(locationName(state.locationId) || 'Your branch') + '</span>' : ''),
+      '<p class="muted">Declared holidays auto-apply to everyone\'s DTR on the matching dates — no need to tag each day. ' +
+      '<b>National</b> holidays apply to all branches; a holiday tagged to a branch applies to that branch only, so set regional/local (e.g. Taytay / Rizal) holidays with that branch. ' +
+      'An unworked <b>Regular</b> holiday is paid 100% (subject to the “present the workday before” rule); a <b>Special</b> non-working day is “no work, no pay” unless worked.</p>' +
+      '<div class="inline" style="margin-bottom:10px">' + select('holYear', years, String(year)) +
+      (canEdit ? ' <button class="btn-sm" id="holAdd">+ Add Holiday</button>' +
+        (!IS_SCOPED ? ' <button class="btn-sm" id="holLoad">Load standard PH holidays for ' + year + '</button>' : '') : '') +
+      '</div>' +
+      '<table class="tbl"><thead><tr><th>Date</th><th>Name</th><th>Type</th><th>Applies to</th><th></th></tr></thead><tbody>' +
+      rows + '</tbody></table>' +
+      (IS_SCOPED ? '<p class="muted" style="margin-top:8px">Holidays are managed centrally. The ones shown (National + your branch) already apply to your payroll automatically.</p>'
+        : '<p class="disclaimer" style="margin-top:8px">💡 “Load standard PH holidays” fills in the fixed national regular &amp; special holidays (and Holy Week). Add any newly-proclaimed holidays (e.g. Eid, Chinese New Year) and local Taytay / Rizal holidays manually, tagging the branch they apply to.</p>'));
+
+    v.querySelector('[name=holYear]').addEventListener('change', function (e) { holidayState.year = parseInt(e.target.value, 10) || year; renderHolidays(v); });
+    var add = v.querySelector('#holAdd'); if (add) add.addEventListener('click', function () { holidayForm(null, v); });
+    var load = v.querySelector('#holLoad'); if (load) load.addEventListener('click', function () { loadStandardHolidays(year, v); });
+    v.querySelectorAll('[data-hol-edit]').forEach(function (b) { b.addEventListener('click', function () { holidayForm(S.find('holidays', b.dataset.holEdit), v); }); });
+    v.querySelectorAll('[data-hol-del]').forEach(function (b) { b.addEventListener('click', function () { if (confirm('Delete this holiday?')) { S.remove('holidays', b.dataset.holDel); renderHolidays(v); } }); });
+  }
+  function holidayForm(h, v) {
+    var isNew = !h; h = h || { date: '', name: '', type: 'regular', locationId: (IS_SCOPED ? state.locationId : '') };
+    var locField = '';
+    if (!IS_SCOPED && locations().length) {
+      locField = field('Applies to', select('locationId', [['', 'National (all branches)']].concat(locations().map(function (l) { return [l.id, l.name]; })), h.locationId || ''));
+    }
+    var body = '<div class="grid2">' +
+      field('Date', '<input name="date" type="date" value="' + esc(h.date || '') + '">') +
+      field('Type', select('type', [['regular', 'Regular holiday'], ['special', 'Special (non-working)']], h.type || 'regular')) +
+      field('Name', '<input name="name" value="' + esc(h.name || '') + '" placeholder="e.g. Araw ng Kagitingan">') +
+      locField + '</div>';
+    modal((isNew ? 'Add' : 'Edit') + ' Holiday', body, function (form) {
+      var d = collect(form);
+      if (!d.date) { alert('Date is required.'); return false; }
+      if (!d.name) { alert('Name is required.'); return false; }
+      var item = { id: h.id, date: d.date, name: d.name, type: (d.type === 'special' ? 'special' : 'regular'),
+        locationId: IS_SCOPED ? state.locationId : (d.locationId || null) };
+      S.upsert('holidays', item);
+      renderHolidays(v);
+    });
+  }
+  // Insert the standard PH NATIONAL holidays for a year (idempotent per date).
+  function loadStandardHolidays(year, v) {
+    var existing = {}; S.list('holidays').forEach(function (h) { if (!h.locationId) existing[h.date] = true; });
+    var added = 0;
+    standardPHHolidays(year).forEach(function (h) {
+      if (!existing[h.date]) { S.upsert('holidays', { date: h.date, name: h.name, type: h.type, locationId: null }); added++; }
+    });
+    renderHolidays(v);
+    toast(added ? ('Added ' + added + ' standard holiday(s) for ' + year + '. Review, then add any newly-proclaimed or local holidays.')
+      : ('Standard holidays for ' + year + ' are already loaded.'));
+  }
+  // Fixed national regular + special holidays for a year, plus Holy Week (Easter).
+  // Movable/proclaimed ones (Eid, Chinese New Year) and local holidays are added by hand.
+  function standardPHHolidays(year) {
+    function p2(n) { return (n < 10 ? '0' : '') + n; }
+    function iso(d) { return d.getFullYear() + '-' + p2(d.getMonth() + 1) + '-' + p2(d.getDate()); }
+    function addDays(d, n) { var x = new Date(d.getTime()); x.setDate(x.getDate() + n); return x; }
+    function easter(y) {
+      var a = y % 19, b = Math.floor(y / 100), c = y % 100, d = Math.floor(b / 4), e = b % 4,
+        f = Math.floor((b + 8) / 25), g = Math.floor((b - f + 1) / 3), hh = (19 * a + b - d - g + 15) % 30,
+        i = Math.floor(c / 4), k = c % 4, l = (32 + 2 * e + 2 * i - hh - k) % 7, m = Math.floor((a + 11 * hh + 22 * l) / 451),
+        mo = Math.floor((hh + l - 7 * m + 114) / 31), da = ((hh + l - 7 * m + 114) % 31) + 1;
+      return new Date(y, mo - 1, da);
+    }
+    function lastMonAug(y) { var d = new Date(y, 7, 31); while (d.getDay() !== 1) d.setDate(d.getDate() - 1); return d; }
+    var e = easter(year);
+    var reg = [[year + '-01-01', "New Year's Day"], [year + '-04-09', 'Araw ng Kagitingan'], [year + '-05-01', 'Labor Day'],
+      [year + '-06-12', 'Independence Day'], [iso(lastMonAug(year)), 'National Heroes Day'], [year + '-11-30', 'Bonifacio Day'],
+      [year + '-12-25', 'Christmas Day'], [year + '-12-30', 'Rizal Day'], [iso(addDays(e, -3)), 'Maundy Thursday'], [iso(addDays(e, -2)), 'Good Friday']];
+    var spec = [[year + '-08-21', 'Ninoy Aquino Day'], [year + '-11-01', "All Saints' Day"], [year + '-12-08', 'Feast of the Immaculate Conception'],
+      [year + '-12-31', 'Last Day of the Year'], [iso(addDays(e, -1)), 'Black Saturday']];
+    return reg.map(function (x) { return { date: x[0], name: x[1], type: 'regular' }; })
+      .concat(spec.map(function (x) { return { date: x[0], name: x[1], type: 'special' }; }));
   }
 
   /* ===================== REPORTS ===================== */
