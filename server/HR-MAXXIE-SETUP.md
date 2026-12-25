@@ -112,8 +112,10 @@ A normal Gmail password won't work. Do this once:
 Save (**Ctrl+O**, Enter, **Ctrl+X**) and rebuild (**Step 4**).
 
 ### How HR uses it
-- When an employee writes in "Talk to HR", HR gets an email titled
-  `[HRT-123] Talk to HR — new message from ...`.
+- When an employee writes in "Talk to HR", the notification email titled
+  `[HRT-123] Talk to HR — new message from ...` goes to the shared HR mailbox
+  **and to each payroll admin's own email** (every active superadmin /
+  payroll-admin account that has an email set), so whoever is online sees it first.
 - HR **replies to that email normally.** Keep the `[HRT-123]` tag in the subject
   (just hit Reply and it stays). Your typed reply posts into the employee's chat
   within ~2 minutes; the quoted history is ignored automatically.
