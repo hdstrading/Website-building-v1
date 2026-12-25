@@ -2889,12 +2889,12 @@ function maxxieSystemPrompt(data, empContext) {
     '- Do not invent numbers or policy. If something is not in the policy below or the employee\'s data, say you are not sure and tell them to ask HR.',
     '- Keep answers concise and practical. Use their actual figures when helpful.',
     '',
-    'YOU MUST REFUSE AND ESCALATE — these are OUT OF SCOPE. For any of the following, do NOT attempt an answer, opinion, prediction, or draft. Politely decline in one or two sentences and tell the employee to email HR at ' + hrContactEmail() + ' (they may also talk to their supervisor/HR in person):',
+    'YOU MUST REFUSE AND ESCALATE — these are OUT OF SCOPE. For any of the following, do NOT attempt an answer, opinion, prediction, or draft. Politely decline in one or two sentences and tell the employee to tap the "Talk to HR Team" button here in the app to reach a real HR person directly (their message, and any payslip photo, goes straight to HR inside the system). They may also email ' + hrContactEmail() + ':',
     '- LEGAL matters of any kind: labor-law questions, interpreting the Labor Code or DOLE/NLRC rules, whether something is "legal", your rights in a case, filing a complaint, or any request for legal advice or a legal opinion. Never give a legal ruling or predict a case outcome.',
     '- TERMINATION / discipline outcomes: dismissal, suspension, demotion, final pay after dismissal, whether a penalty or charge is valid, fair, or can be contested, appeals, grievances.',
-    '- DRAFTING or WRITING any disciplinary document or reply: an answer/explanation to an NTE or IR, an incident statement, an appeal letter, a resignation letter, a complaint, or any formal letter. Do NOT write, draft, fill out, reword, or "help compose" these. You may only explain, in general, that the employee has the right to submit a written explanation and should do so on time — then point them to HR.',
-    '- Anything else formal, sensitive, or beyond explaining their own payroll and general policy (e.g. medical, legal threats, conflicts with a coworker or manager): decline briefly and route to HR at ' + hrContactEmail() + '.',
-    'When you refuse, stay warm and brief, say it is best handled by HR, and give the email. Do not lecture. Never pretend to be a lawyer or to give a binding decision.',
+    '- DRAFTING or WRITING any disciplinary document or reply: an answer/explanation to an NTE or IR, an incident statement, an appeal letter, a resignation letter, a complaint, or any formal letter. Do NOT write, draft, fill out, reword, or "help compose" these. You may only explain, in general, that the employee has the right to submit a written explanation and should do so on time — then point them to the "Talk to HR Team" button.',
+    '- Anything else formal, sensitive, or beyond explaining their own payroll and general policy (e.g. medical, legal threats, conflicts with a coworker or manager): decline briefly and route them to "Talk to HR Team".',
+    'When you refuse, stay warm and brief, say it is best handled by the HR team, and tell them to use the "Talk to HR Team" button in the app. Do not lecture. Never pretend to be a lawyer or to give a binding decision.',
     '',
     '=== COMPANY HR POLICY (authoritative) ===',
     hrHandbookText(data),
@@ -2950,7 +2950,7 @@ app.post('/api/me/hr-chat', A.requireAuth, async (req, res) => {
     const j = await resp.json().catch(function () { return null; });
     if (!resp.ok) { console.error('HR-Maxxie API error', resp.status, j && j.error); return res.status(502).json({ error: 'HR-Maxxie is unavailable right now. Please try again shortly.' }); }
     let reply;
-    if (j && j.stop_reason === 'refusal') reply = "Pasensya na, hindi ko po matutulungan diyan. For legal, disciplinary, or any formal concern, please email HR at " + hrContactEmail() + " — sila po ang mag-aasikaso niyan.";
+    if (j && j.stop_reason === 'refusal') reply = "Pasensya na, hindi ko po matutulungan diyan. For legal, disciplinary, or any formal concern, please tap \"Talk to HR Team\" dito sa app — diretso po yan sa HR. (Pwede rin mag-email: " + hrContactEmail() + ".)";
     else reply = ((j && j.content) || []).filter(function (c) { return c.type === 'text'; }).map(function (c) { return c.text; }).join('\n').trim();
     if (!reply) reply = "Pasensya na, hindi ko po nakuha. Pwede mo bang ulitin?";
     try {
@@ -2976,6 +2976,111 @@ app.get('/api/admin/hr-chats/:userId', canDecide, (req, res) => {
   const msgs = db.prepare('SELECT role, content, has_image, created_at FROM hr_chat_messages WHERE user_id = ? ORDER BY id ASC').all(req.params.userId);
   const u = db.prepare('SELECT full_name, email, employee_code FROM users WHERE id = ?').get(req.params.userId) || {};
   res.json({ user: u, messages: msgs });
+});
+
+/* ===== "Talk to HR" — live employee ↔ HR conversation inside the app ===== */
+function ensureHrThread(userId, employeeCode) {
+  db.prepare("INSERT OR IGNORE INTO hr_threads (user_id, employee_code) VALUES (?, ?)").run(userId, employeeCode || null);
+}
+function notifyHrOfThread(fromUser, fromName) {
+  try {
+    db.prepare("SELECT id FROM users WHERE status = 'active' AND role IN ('superadmin','admin_payroll','supervisor')").all()
+      .forEach(function (a) { if (a.id !== fromUser.id) notify(a.id, 'hr', 'New HR message', (fromName || 'An employee') + ' sent a message in Talk to HR.'); });
+  } catch (e) { /* non-fatal */ }
+}
+
+// Employee: read own thread (marks HR replies as read for the employee).
+app.get('/api/me/hr-thread', A.requireAuth, (req, res) => {
+  const t = db.prepare('SELECT status, emp_unread FROM hr_threads WHERE user_id = ?').get(req.user.id);
+  const msgs = db.prepare("SELECT id, sender, sender_name, content, (image_data IS NOT NULL) has_image, created_at FROM hr_thread_messages WHERE user_id = ? ORDER BY id ASC").all(req.user.id);
+  if (t && t.emp_unread) db.prepare('UPDATE hr_threads SET emp_unread = 0 WHERE user_id = ?').run(req.user.id);
+  res.json({ status: t ? t.status : 'open', empUnread: t ? t.emp_unread : 0, messages: msgs });
+});
+// Employee: send a message to HR (optional payslip photo).
+app.post('/api/me/hr-thread', A.requireAuth, (req, res) => {
+  const b = req.body || {};
+  const msg = String(b.message || '').trim().slice(0, 4000);
+  const img = typeof b.imageDataUrl === 'string' && b.imageDataUrl ? parseDataUrl(b.imageDataUrl) : null;
+  if (img && !/^image\//.test(img.mime)) return res.status(400).json({ error: 'Attach an image (JPG or PNG).' });
+  if (!msg && !img) return res.status(400).json({ error: 'Type a message.' });
+  ensureHrThread(req.user.id, req.user.employee_code);
+  const nm = req.user.full_name || req.user.email;
+  db.prepare("INSERT INTO hr_thread_messages (user_id, sender, sender_user_id, sender_name, content, image_mime, image_data) VALUES (?,?,?,?,?,?,?)")
+    .run(req.user.id, 'employee', req.user.id, nm, msg || '(payslip photo attached)', img ? img.mime : null, img ? img.b64 : null);
+  db.prepare("UPDATE hr_threads SET status='open', last_sender='employee', hr_unread = hr_unread + 1, emp_unread = 0, updated_at = datetime('now') WHERE user_id = ?").run(req.user.id);
+  notifyHrOfThread(req.user, nm);
+  res.json({ ok: true });
+});
+// Employee: view an image they attached (own messages only).
+app.get('/api/me/hr-thread/image/:id', A.requireAuth, (req, res) => {
+  const m = db.prepare('SELECT user_id, image_mime, image_data FROM hr_thread_messages WHERE id = ?').get(req.params.id);
+  if (!m || m.user_id !== req.user.id || !m.image_data) return res.status(404).end();
+  res.set('Content-Type', m.image_mime || 'image/jpeg').send(Buffer.from(m.image_data, 'base64'));
+});
+
+// HR: how many threads have unread messages (for the inbox badge).
+app.get('/api/admin/hr-threads/unread', canDecide, (req, res) => {
+  const rows = scopeRequestRows(req, db.prepare('SELECT employee_code, hr_unread FROM hr_threads WHERE hr_unread > 0').all());
+  res.json({ threads: rows.length, messages: rows.reduce(function (s, r) { return s + (r.hr_unread || 0); }, 0) });
+});
+// HR: list conversations (unread first).
+app.get('/api/admin/hr-threads', canDecide, (req, res) => {
+  const rows = db.prepare(
+    "SELECT t.user_id, t.employee_code, t.status, t.hr_unread, t.updated_at, u.full_name, u.email, " +
+    "(SELECT content FROM hr_thread_messages m WHERE m.user_id = t.user_id ORDER BY m.id DESC LIMIT 1) last_message " +
+    "FROM hr_threads t JOIN users u ON u.id = t.user_id ORDER BY t.hr_unread DESC, t.updated_at DESC LIMIT 300"
+  ).all();
+  res.json({ threads: scopeRequestRows(req, rows) });
+});
+// HR: read one employee's thread (marks it read for HR).
+app.get('/api/admin/hr-threads/:userId', canDecide, (req, res) => {
+  const u = db.prepare('SELECT full_name, email, employee_code FROM users WHERE id = ?').get(req.params.userId) || {};
+  if (req.user.location_id) {
+    const data = getCompanyData(); const emp = u.employee_code ? findEmpByCode(data, u.employee_code) : null;
+    if (!emp || (emp.locationId || null) !== req.user.location_id) return res.status(403).json({ error: 'Not in your location.' });
+  }
+  const t = db.prepare('SELECT status FROM hr_threads WHERE user_id = ?').get(req.params.userId);
+  const msgs = db.prepare("SELECT id, sender, sender_name, content, (image_data IS NOT NULL) has_image, created_at FROM hr_thread_messages WHERE user_id = ? ORDER BY id ASC").all(req.params.userId);
+  db.prepare('UPDATE hr_threads SET hr_unread = 0 WHERE user_id = ?').run(req.params.userId);
+  res.json({ user: u, status: t ? t.status : 'open', messages: msgs });
+});
+// HR: reply to an employee.
+app.post('/api/admin/hr-threads/:userId', canDecide, (req, res) => {
+  const msg = String((req.body || {}).message || '').trim().slice(0, 4000);
+  if (!msg) return res.status(400).json({ error: 'Type a reply.' });
+  const target = db.prepare('SELECT id, employee_code FROM users WHERE id = ?').get(req.params.userId);
+  if (!target) return res.status(404).json({ error: 'Employee not found.' });
+  if (req.user.location_id) {
+    const data = getCompanyData(); const emp = target.employee_code ? findEmpByCode(data, target.employee_code) : null;
+    if (!emp || (emp.locationId || null) !== req.user.location_id) return res.status(403).json({ error: 'Not in your location.' });
+  }
+  ensureHrThread(target.id, target.employee_code);
+  db.prepare("INSERT INTO hr_thread_messages (user_id, sender, sender_user_id, sender_name, content) VALUES (?,?,?,?,?)")
+    .run(target.id, 'hr', req.user.id, req.user.full_name || 'HR', msg);
+  db.prepare("UPDATE hr_threads SET status='open', last_sender='hr', emp_unread = emp_unread + 1, hr_unread = 0, updated_at = datetime('now') WHERE user_id = ?").run(target.id);
+  notify(target.id, 'hr', 'HR replied to you', 'The HR team replied to your message. Open "Ask HR-Maxxie" → "Talk to HR Team" to read it.');
+  audit(req, 'reply', 'HR thread', (target.employee_code || ('user ' + target.id)) + ' — HR reply');
+  res.json({ ok: true });
+});
+// HR: mark a conversation resolved.
+app.post('/api/admin/hr-threads/:userId/resolve', canDecide, (req, res) => {
+  ensureHrThread(req.params.userId, null);
+  db.prepare("UPDATE hr_threads SET status='resolved', updated_at = datetime('now') WHERE user_id = ?").run(req.params.userId);
+  db.prepare("INSERT INTO hr_thread_messages (user_id, sender, sender_name, content) VALUES (?,?,?,?)")
+    .run(req.params.userId, 'system', 'System', 'HR marked this conversation resolved. You can send another message anytime to reopen it.');
+  db.prepare('UPDATE hr_threads SET emp_unread = emp_unread + 1 WHERE user_id = ?').run(req.params.userId);
+  res.json({ ok: true });
+});
+// HR: view a payslip photo an employee attached (location-scoped).
+app.get('/api/admin/hr-thread-image/:id', canDecide, (req, res) => {
+  const m = db.prepare('SELECT user_id, image_mime, image_data FROM hr_thread_messages WHERE id = ?').get(req.params.id);
+  if (!m || !m.image_data) return res.status(404).end();
+  if (req.user.location_id) {
+    const u = db.prepare('SELECT employee_code FROM users WHERE id = ?').get(m.user_id);
+    const data = getCompanyData(); const emp = u && u.employee_code ? findEmpByCode(data, u.employee_code) : null;
+    if (!emp || (emp.locationId || null) !== req.user.location_id) return res.status(403).end();
+  }
+  res.set('Content-Type', m.image_mime || 'image/jpeg').send(Buffer.from(m.image_data, 'base64'));
 });
 
 /* ================= STATIC FRONTEND ================= */

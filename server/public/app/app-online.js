@@ -45,13 +45,15 @@
   // Count of open (unresolved) payslip disputes, shown as a red badge on the
   // "Users & Access" button so they are noticed without hunting through tabs.
   function refreshDisputeBadge() {
-    api('/api/admin/payslip-acks?status=disputed').then(function (r) {
-      var n = ((r.body || {}).acks || []).length;
-      var el = document.getElementById('tb-disputes');
-      if (!el) return;
-      if (n > 0) { el.textContent = n; el.style.display = ''; el.title = n + ' open payslip dispute' + (n > 1 ? 's' : ''); }
+    Promise.all([
+      api('/api/admin/payslip-acks?status=disputed').then(function (r) { return ((r.body || {}).acks || []).length; }).catch(function () { return 0; }),
+      api('/api/admin/hr-threads/unread').then(function (r) { return (r.body || {}).threads || 0; }).catch(function () { return 0; })
+    ]).then(function (v) {
+      var disputes = v[0], hr = v[1], n = disputes + hr;
+      var el = document.getElementById('tb-disputes'); if (!el) return;
+      if (n > 0) { el.textContent = n; el.style.display = ''; el.title = [disputes ? disputes + ' payslip dispute(s)' : '', hr ? hr + ' waiting HR message(s)' : ''].filter(Boolean).join(' · '); }
       else { el.style.display = 'none'; }
-    }).catch(function () {});
+    });
   }
   var DUP_LABELS = { email: 'same email inbox', employee: 'same employee record', name: 'same name' };
   function dupBadge(reasons) {
@@ -72,7 +74,7 @@
     ov.className = 'acc-overlay';
     var isSuper = (window.__COMPANY__ && window.__COMPANY__.role === 'superadmin');
     ov.innerHTML = '<div class="acc-modal"><div class="acc-head"><b>Users &amp; Access</b><button class="acc-x">✕</button></div>' +
-      '<div class="acc-tabs"><a class="active" data-at="approvals">Approvals</a><a data-at="users">All Users</a><a data-at="leave">Leave Requests</a><a data-at="overtime">Overtime</a><a data-at="wfh">WFH / Field</a><a data-at="loans">Loan Requests</a><a data-at="pcr">201 Changes</a><a data-at="documents">Documents</a><a data-at="bulletins">Bulletins</a><a data-at="payslips">Payslip Sign-off</a><a data-at="hrchats">HR Chats</a>' +
+      '<div class="acc-tabs"><a class="active" data-at="approvals">Approvals</a><a data-at="users">All Users</a><a data-at="leave">Leave Requests</a><a data-at="overtime">Overtime</a><a data-at="wfh">WFH / Field</a><a data-at="loans">Loan Requests</a><a data-at="pcr">201 Changes</a><a data-at="documents">Documents</a><a data-at="bulletins">Bulletins</a><a data-at="payslips">Payslip Sign-off</a><a data-at="hrchats">HR Chats</a><a data-at="hrinbox">Talk to HR</a>' +
       (isSuper ? '<a data-at="history">History</a>' : '') + '</div>' +
       '<div class="acc-body" id="acc-body">Loading…</div></div>';
     document.body.appendChild(ov);
@@ -87,6 +89,15 @@
       var tab = ov.querySelector('.acc-tabs a[data-at="payslips"]');
       if (tab) tab.innerHTML = 'Payslip Sign-off <span class="tb-badge">' + n + '</span>';
     }).catch(function () {});
+    // Flag waiting "Talk to HR" messages on the HR inbox tab.
+    function refreshHrBadge() {
+      api('/api/admin/hr-threads/unread').then(function (r) {
+        var n = (r.body || {}).threads || 0;
+        var tab = ov.querySelector('.acc-tabs a[data-at="hrinbox"]');
+        if (tab) tab.innerHTML = 'Talk to HR' + (n ? ' <span class="tb-badge">' + n + '</span>' : '');
+      }).catch(function () {});
+    }
+    refreshHrBadge();
     var body = ov.querySelector('#acc-body');
     var leaveMonth = new Date(); leaveMonth = new Date(leaveMonth.getFullYear(), leaveMonth.getMonth(), 1);
     var leaveIncludePending = true;
@@ -103,7 +114,67 @@
       if (tab === 'payslips') return api('/api/admin/payslip-acks').then(function (r) { renderPayslipAcks((r.body || {}).acks || []); });
       if (tab === 'history') return api('/api/admin/audit-log').then(function (r) { renderHistory((r.body || {}).entries || []); });
       if (tab === 'hrchats') return api('/api/admin/hr-chats').then(function (r) { renderHrChats((r.body || {}).chats || []); });
+      if (tab === 'hrinbox') return api('/api/admin/hr-threads').then(function (r) { renderHrInbox((r.body || {}).threads || []); });
       return api('/api/admin/users').then(function (r) { (tab === 'approvals' ? renderApprovals : renderUsers)(r.body.users || []); });
+    }
+
+    // Talk to HR — live conversations HR replies to. Unread first.
+    function renderHrInbox(threads) {
+      if (!threads.length) { body.innerHTML = '<p class="acc-muted">No "Talk to HR" conversations yet. Employees reach HR here when HR-Maxxie escalates, or via the Talk to HR Team button.</p>'; return; }
+      body.innerHTML = '<p class="acc-muted">Direct conversations with employees. Rows with a badge have unread messages. Click Open to read and reply.</p>' +
+        '<table class="acc-tbl"><thead><tr><th>Employee</th><th>Last message</th><th>Status</th><th></th></tr></thead><tbody>' +
+        threads.map(function (t) {
+          return '<tr data-uid="' + t.user_id + '"><td>' + esc(t.full_name || t.email) + (t.employee_code ? ' <span class="acc-muted">' + esc(t.employee_code) + '</span>' : '') +
+            (t.hr_unread ? ' <span class="tb-badge">' + t.hr_unread + '</span>' : '') + '</td>' +
+            '<td class="acc-muted" style="max-width:280px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">' + esc(t.last_message || '') + '</td>' +
+            '<td><span class="acc-badge ' + (t.status === 'resolved' ? '' : 'pending') + '">' + esc(t.status || 'open') + '</span></td>' +
+            '<td class="acc-actions"><button class="acc-btn ti-open">Open</button></td></tr>';
+        }).join('') + '</tbody></table>';
+      body.querySelectorAll('tr[data-uid]').forEach(function (tr) {
+        tr.querySelector('.ti-open').onclick = function () { openHrThread(tr.dataset.uid); };
+      });
+    }
+    function openHrThread(uid) {
+      api('/api/admin/hr-threads/' + uid).then(function (r) {
+        var d = r.body || {}, u = d.user || {}, msgs = d.messages || [];
+        var ov2 = document.createElement('div'); ov2.className = 'acc-overlay';
+        function bubbles() {
+          return msgs.length ? msgs.map(function (m) {
+            if (m.sender === 'system') return '<div style="text-align:center;margin:6px 0"><span class="acc-muted" style="font-size:11px">' + esc(m.content) + '</span></div>';
+            var hr = m.sender === 'hr';
+            return '<div style="margin:6px 0;display:flex;' + (hr ? 'justify-content:flex-end' : 'justify-content:flex-start') + '">' +
+              '<div style="max-width:82%;padding:8px 10px;border-radius:12px;white-space:pre-wrap;word-break:break-word;font-size:13px;' +
+              (hr ? 'background:#0e2138;color:#fff' : 'background:#f1f5f9;color:#111') + '">' +
+              '<div style="font-size:10px;opacity:.7;margin-bottom:2px">' + esc(hr ? (m.sender_name || 'HR') : (u.full_name || 'Employee')) + '</div>' + esc(m.content) +
+              (m.has_image ? '<div><img src="/api/admin/hr-thread-image/' + m.id + '" style="max-width:240px;margin-top:6px;border-radius:6px;display:block"></div>' : '') +
+              '<div style="font-size:10px;opacity:.6;margin-top:3px">' + esc(String(m.created_at || '').replace('T', ' ').slice(0, 16)) + '</div></div></div>';
+          }).join('') : '<p class="acc-muted">No messages.</p>';
+        }
+        ov2.innerHTML = '<div class="acc-modal" style="max-width:640px"><div class="acc-head"><b>Talk to HR — ' + esc(u.full_name || u.email || '') + '</b><button class="acc-x">✕</button></div>' +
+          '<div class="acc-body"><div id="ti-log" style="max-height:52vh;overflow-y:auto;border:1px solid #e2e8f0;border-radius:8px;padding:8px;background:#fafafa">' + bubbles() + '</div>' +
+          '<div style="display:flex;gap:6px;margin-top:8px;align-items:flex-end">' +
+          '<textarea id="ti-input" rows="2" placeholder="Reply to ' + esc(u.full_name || 'employee') + '..." style="flex:1;padding:8px;box-sizing:border-box"></textarea>' +
+          '<button class="acc-btn" id="ti-send">Send</button></div>' +
+          '<div style="margin-top:6px"><button class="acc-btn ghost" id="ti-resolve">Mark resolved</button> <span id="ti-msg" class="acc-muted"></span></div></div></div>';
+        document.body.appendChild(ov2);
+        var logEl = ov2.querySelector('#ti-log'); logEl.scrollTop = logEl.scrollHeight;
+        ov2.querySelector('.acc-x').onclick = function () { ov2.remove(); renderTab('hrinbox'); refreshHrBadge(); };
+        ov2.addEventListener('click', function (e) { if (e.target === ov2) { ov2.remove(); renderTab('hrinbox'); refreshHrBadge(); } });
+        ov2.querySelector('#ti-send').onclick = function () {
+          var txt = (ov2.querySelector('#ti-input').value || '').trim(), m = ov2.querySelector('#ti-msg');
+          if (!txt) { m.textContent = 'Type a reply.'; return; }
+          var btn = ov2.querySelector('#ti-send'); btn.disabled = true;
+          api('/api/admin/hr-threads/' + uid, { method: 'POST', body: JSON.stringify({ message: txt }) }).then(function (rr) {
+            btn.disabled = false;
+            if (!rr.ok || (rr.body && rr.body.error)) { m.textContent = (rr.body && rr.body.error) || 'Could not send.'; return; }
+            msgs.push({ sender: 'hr', sender_name: 'You', content: txt, has_image: 0, created_at: new Date().toISOString() });
+            ov2.querySelector('#ti-input').value = ''; logEl.innerHTML = bubbles(); logEl.scrollTop = logEl.scrollHeight;
+          });
+        };
+        ov2.querySelector('#ti-resolve').onclick = function () {
+          api('/api/admin/hr-threads/' + uid + '/resolve', { method: 'POST' }).then(function () { ov2.remove(); renderTab('hrinbox'); refreshHrBadge(); });
+        };
+      });
     }
 
     // HR - Maxxie conversations, for HR review. Lists employees who have chatted;
