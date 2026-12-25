@@ -134,17 +134,16 @@ function mergeScopedCompanyData(stored, submitted, locationId) {
   Object.keys(stored.otApprovals || {}).forEach(function (empId) { if (!scope[empId]) otA[empId] = stored.otApprovals[empId]; });
   Object.keys(submitted.otApprovals || {}).forEach(function (empId) { if (scope[empId]) otA[empId] = submitted.otApprovals[empId]; });
   merged.otApprovals = otA;
-  // Periods are company-wide scheduling. A scoped admin receives the full period
-  // list and may create, edit, finalize or remove SHARED (no locationId) periods
-  // and their OWN location's periods — those changes persist. Periods belonging to
-  // ANOTHER location are preserved untouched from storage, so a scoped save can
-  // neither drop nor alter another branch's periods. (Previously only own-location
-  // periods survived, so a scoped admin editing or finalizing a superadmin-created
-  // shared period had it silently discarded — it reverted to draft on refresh, and
-  // a newly created period that wasn't tagged with their location vanished.)
-  const keepOtherPeriods = (stored.periods || []).filter(function (p) { return p.locationId && p.locationId !== locationId; });
-  const subManagedPeriods = (submitted.periods || []).filter(function (p) { return !p.locationId || p.locationId === locationId; });
-  merged.periods = keepOtherPeriods.concat(subManagedPeriods);
+  // Periods: a branch-scoped admin manages ONLY their own location's periods —
+  // create, edit, finalize, reopen, delete. SHARED (company-wide, no locationId)
+  // periods and OTHER locations' periods are preserved untouched from storage, so a
+  // branch save can neither alter, finalize nor delete them. (Branch admins only
+  // ever see and create their own location's periods; the period form tags new
+  // periods with their branch, and central/company-wide runs stay with the
+  // superadmin.)
+  const keepPeriods = (stored.periods || []).filter(function (p) { return p.locationId !== locationId; });
+  const subOwnPeriods = (submitted.periods || []).filter(function (p) { return p.locationId === locationId; });
+  merged.periods = keepPeriods.concat(subOwnPeriods);
   // Finalized payroll snapshots merge per-employee, exactly like dtr/adjustments,
   // so a branch's finalized runs persist without touching other branches' snapshots.
   merged.payrolls = mergeMap(stored.payrolls, submitted.payrolls);

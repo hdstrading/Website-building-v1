@@ -66,6 +66,8 @@
   var SCOPE = null;
   try { SCOPE = (typeof window !== 'undefined' && window.__COMPANY__ && window.__COMPANY__.scope) || null; } catch (e) { SCOPE = null; }
   if (SCOPE && SCOPE.locationId) state.locationId = SCOPE.locationId;
+  // True only for a branch-locked account (not a central admin using the filter).
+  var IS_SCOPED = !!(SCOPE && SCOPE.locationId);
 
   /* ===================== LOCATIONS (multi-branch) ===================== */
   // The configured branches/locations. Empty = single-location (feature dormant).
@@ -84,10 +86,13 @@
   function scopeIds(ids) {
     return (ids || []).filter(function (id) { var e = S.find('employees', id); return e ? inScope(e) : true; });
   }
-  // Periods visible in the current location scope: the branch's own periods plus
-  // any legacy shared periods (no locationId). '' scope = all periods.
+  // Periods visible in the current location scope. A branch-locked admin sees only
+  // their own branch's periods (they cannot act on shared/company-wide ones). A
+  // central admin using the location filter also sees shared (no-location) periods.
+  // '' scope = all periods.
   function scopePeriods(list) {
     if (!state.locationId) return list || [];
+    if (IS_SCOPED) return (list || []).filter(function (p) { return p.locationId === state.locationId; });
     return (list || []).filter(function (p) { return !p.locationId || p.locationId === state.locationId; });
   }
   function todayISO() { var d = new Date(); function p(n) { return (n < 10 ? '0' : '') + n; } return d.getFullYear() + '-' + p(d.getMonth() + 1) + '-' + p(d.getDate()); }
@@ -1482,12 +1487,30 @@
     function chk(name, label, checked) {
       return '<label class="chk"><input type="checkbox" name="' + name + '"' + (checked ? ' checked' : '') + '> ' + label + '</label>';
     }
+    // Location picker — which branch's payroll this period is for. Only employees in
+    // the chosen branch are included in the period (runPeriod filters by it). A
+    // branch-locked admin is fixed to their own branch; a central admin may pick a
+    // branch or "All locations" for a company-wide run. Hidden when no branches set.
+    var locs = locations();
+    var locField = '';
+    if (locs.length) {
+      if (IS_SCOPED) {
+        locField = field('Location (branch)',
+          '<input disabled value="' + esc(locationName(state.locationId) || 'Your branch') + '">' +
+          '<small class="hint">This period covers your branch only.</small>');
+      } else {
+        locField = field('Location (whose payroll)',
+          select('locationId', [['', 'All locations (everyone)']].concat(locs.map(function (l) { return [l.id, l.name]; })), p.locationId || '') +
+          '<small class="hint">Only employees in the chosen branch are included. Pick <b>All locations</b> for a company-wide run.</small>');
+      }
+    }
     var body = '<div class="grid2">' +
       field('Period Name', '<input name="name" value="' + esc(p.name || '') + '" placeholder="e.g. July 2026 (1-15)">') +
       field('Frequency', select('frequency', ['semi-monthly', 'monthly', 'weekly', 'daily'], p.frequency)) +
       field('Start Date', '<input name="startDate" type="date" value="' + esc(p.startDate || '') + '">') +
       field('End Date', '<input name="endDate" type="date" value="' + esc(p.endDate || '') + '">') +
       field('Pay Date', '<input name="payDate" type="date" value="' + esc(p.payDate || '') + '">') +
+      locField +
       '</div>' +
       '<h4 class="form-section">Statutory Deductions this cut-off</h4>' +
       '<p class="hint">Tick which government contributions to deduct in THIS period. ' +
@@ -1503,9 +1526,11 @@
       d.applySSS = !!d.applySSS; d.applyPhilHealth = !!d.applyPhilHealth; d.applyPagIBIG = !!d.applyPagIBIG;
       delete d.applyContributions;
       if (!d.name) { alert('Period name required.'); return false; }
-      // New periods created while a branch is selected belong to that branch.
-      if (!p.id) { if (state.locationId) d.locationId = state.locationId; }
-      else if (p.locationId) d.locationId = p.locationId;
+      // Location: a branch-locked admin is forced to their own branch; a central
+      // admin uses the picker ('' = All locations/company-wide). Store null for the
+      // all-locations case so Object.assign actually clears any previous branch.
+      if (IS_SCOPED) d.locationId = state.locationId;
+      else d.locationId = d.locationId || null;
       var saved = S.upsert('periods', d);
       state.selectedPeriod = saved.id; renderView();
     });
@@ -1585,7 +1610,7 @@
     if (dtr.details && dtr.details.length) {
       var drows = dtr.details.map(function (d) {
         var dl = (DAY_LABELS[d.dayType] && DAY_LABELS[d.dayType].label) || d.dayType;
-        if (d.restDay) dl += ' (RD)';
+        if (d.restDay) dl += ' (RD)'; if (d.holidayForfeited) dl += ' — unpaid (absent before)';
         if (d.workMode === 'wfh') dl += ' (WFH)';
         else if (d.workMode === 'field') dl += ' (FW)';
         var regCell;
@@ -2723,7 +2748,7 @@
     if (dtr.details && dtr.details.length) {
       var drows = dtr.details.map(function (d) {
         var dl = (DAY_LABELS[d.dayType] && DAY_LABELS[d.dayType].label) || d.dayType;
-        if (d.restDay) dl += ' (RD)';
+        if (d.restDay) dl += ' (RD)'; if (d.holidayForfeited) dl += ' — unpaid (absent before)';
         if (d.workMode === 'wfh') dl += ' (WFH)'; else if (d.workMode === 'field') dl += ' (FW)';
         var regCell;
         if (d.absent) regCell = 'ABSENT';
