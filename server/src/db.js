@@ -390,7 +390,7 @@ function emptyCompanyData() {
       thirteenthPolicy: { deductTardiness: true }
     },
     employees: [], allowances: [], loans: [], periods: [],
-    dtr: {}, adjustments: {}, payrolls: {}, thirteenthMonth: {}, otApprovals: {}, statutoryConfig: null
+    dtr: {}, adjustments: {}, payrolls: {}, thirteenthMonth: {}, otApprovals: {}, holidays: [], statutoryConfig: null
   };
 }
 if (!db.prepare('SELECT 1 FROM companies WHERE id = 1').get()) {

@@ -151,6 +151,7 @@ function mergeScopedCompanyData(stored, submitted, locationId) {
   merged.thirteenthMonth = stored.thirteenthMonth;
   merged.meta = stored.meta;
   merged.statutoryConfig = stored.statutoryConfig;
+  merged.holidays = stored.holidays;
   return merged;
 }
 function locationNameOf(data, locationId) {

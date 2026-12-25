@@ -152,6 +152,9 @@
     // Resolve effective day type (rest-day upgrades). A weekday marked "off" in
     // the weekly schedule counts as a rest day (so work on it earns rest-day pay).
     var dt = day.dayType || 'regular';
+    // Company holiday calendar: a day with no explicit day-type that falls on a
+    // declared holiday for this employee's location becomes that holiday type.
+    if (dt === 'regular' && opts.holidays && opts.holidays[day.date]) dt = opts.holidays[day.date];
     var isRest = !!day.restDay || !!(ws && ws.off);
     result.restDay = isRest;
     if (isRest) {
@@ -313,6 +316,25 @@
       nightDiff: PH.statutory.round2(ndPay),
       total: PH.statutory.round2(regularPay + otPay + ndPay)
     };
+  }
+
+  /* Build a { 'YYYY-MM-DD': 'regular_holiday' | 'special' } map of the holidays
+   * that apply to an employee in a given location, within a period's date range.
+   * A holiday with no locationId is NATIONAL (applies everywhere); one tagged to a
+   * location applies only to that branch. A regular holiday wins over a special one
+   * on the same date. `holidays` = [{date, name, type:'regular'|'special', locationId}]. */
+  function holidaysForPeriod(holidays, locationId, period) {
+    var map = {};
+    period = period || {};
+    (holidays || []).forEach(function (h) {
+      if (!h || !h.date) return;
+      if (h.locationId && h.locationId !== locationId) return;       // branch-specific → only that branch
+      if (period.startDate && h.date < period.startDate) return;
+      if (period.endDate && h.date > period.endDate) return;
+      var t = (h.type === 'special') ? 'special' : 'regular_holiday';
+      if (map[h.date] !== 'regular_holiday') map[h.date] = t;        // regular holiday takes precedence
+    });
+    return map;
   }
 
   /* Summarise & price a full period of DTR days. */
@@ -795,6 +817,7 @@
     computeDay: computeDay,
     computeDayPay: computeDayPay,
     computeDTR: computeDTR,
+    holidaysForPeriod: holidaysForPeriod,
     parseCSV: parseCSV,
     importDTRCsv: importDTRCsv,
     importScheduleCsv: importScheduleCsv,
