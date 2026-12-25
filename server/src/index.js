@@ -2799,6 +2799,176 @@ function sanitizeProfile(p) {
   return out;
 }
 
+/* ================= HR CHATBOT — "HR - Maxxie" =================
+ * A staff-facing assistant that explains an employee's OWN payroll and the
+ * company HR policy, in Tagalog / Taglish / English. It is powered by Anthropic
+ * Claude (HR_ASSISTANT_API_KEY) and only ever receives the signed-in employee's
+ * own data — it can never reveal another employee's information. For payroll
+ * concerns it guides the employee to upload the payslip photo + a short summary
+ * and use the Accept/Dispute button. Incident Reports / Notice-to-Explain are
+ * explained only (process + the employee's rights), never drafted or filed.
+ */
+const HR_MODEL = process.env.HR_ASSISTANT_MODEL || 'claude-opus-5-6';
+function hrAssistantKey() { return process.env.HR_ASSISTANT_API_KEY || ''; }
+
+// Employee-safe company policy (HDS Trading OPC, Taytay). Admins can override/extend
+// it in Settings (meta.hrHandbook). This is the handbook/policy employees are
+// governed by — never management case records or the disciplinary playbook.
+const DEFAULT_HR_HANDBOOK = [
+  'HDS TRADING OPC — EMPLOYEE HR POLICY (summary for staff questions). Brands: MAXX KLEAN, MISISPRO. Location: Taytay, Rizal.',
+  'WORK SCHEDULE & PAY: Monday–Saturday. Office 8:00AM–5:00PM; some posts start earlier (e.g. warehouse/loaders 6:00AM) — the employee\'s own shift start governs. 5-minute grace period. Payroll on the 15th and 30th/31st (or the last working day before, if that falls on a weekend/holiday). Daily-rate basis, 313 paid days/year (monthly × 12 ÷ 313).',
+  'TARDINESS / UNDERTIME: Tardiness is deducted on ACTUAL minutes not worked (time-in vs. shift start, less the 5-min grace) — never a 1-hour minimum. Undertime is the minutes left before shift end; the unpaid lunch window is not counted as tardiness or undertime.',
+  'OVERTIME: Needs prior approval. On the regular rate: ordinary OT 125%; rest day / special day 130% (first 8h) and 169% (OT hours); regular holiday 200% (first 8h) and 260% (OT hours). Unauthorized OT follows progressive discipline. Pre-shift (early-in) and post-shift OT both count once authorized.',
+  'HOLIDAYS: A worked regular holiday is paid at 200% (first 8h). An UNWORKED regular holiday is paid 100% of the daily rate ONLY if the employee was present, or on paid leave, on the workday immediately before it; absent or on unpaid/UAL leave that day forfeits it. A special non-working day is "no work, no pay" unless worked.',
+  'ATTENDANCE POINTS: Absent with notice 1 · Absent without notice (AWOL) 3 · Tardy ½ · Early departure without approval ½ · Extended break (30+ min) 1 · Missed clock-in/out ½. Points carry no financial penalty beyond time not worked.',
+  'PROGRESSIVE DISCIPLINE (attendance): 3 pts — Verbal Warning (counseling, no NTE). 4 pts — Written Warning (NTE, 48-hour written explanation, meeting). 5 pts — Final Written Warning (final NTE, hearing, possible 1–3 day suspension, PIP). 6 pts — subject to termination (NTE, hearing, Notice of Decision).',
+  'NOTIFICATION: Emergency absence — call/text the official line 0995-732-9530 at least ONE HOUR before shift start. On a Critical Working Day (CWD), at least before the shift begins. Planned absence — file a leave form at least 3 days ahead (CWD planned absence: at least 1 day).',
+  'CRITICAL WORKING DAYS (CWD): Mondays, Saturdays, the working day immediately before/after a regular or special holiday, and the working day immediately before/after payday (payday itself is NOT a CWD). Excusable grounds (0 points, still recorded): documented medical emergency, death in the immediate family, jury/civic duty, approved advance leave — proof due within 5 working days of return.',
+  'LEAVE: Service Incentive Leave (SIL) only — 5 days/year after one year of service, convertible to cash; there is no separate VL/SL. Statutory leaves apply per law (maternity 105, paternity 7, solo parent 7, special leave for women up to 60, VAWC 10, bereavement 3 days paid + assistance).',
+  'DEDUCTIONS & MONEY: Any deduction from wages, 13th month, or final pay needs the employee\'s written authorization unless the law allows it (Labor Code Art. 113). Cash advance: clear the outstanding balance before a new advance. Loans/advances are deducted per cut-off per the signed terms, and the balance goes down as periods are finalized. 13th month pay is released on or before December 24.',
+  'DISCIPLINARY DOCUMENTS (what they mean for you): Incident Report (IR) is neutral fact-finding. Notice to Explain (NTE) states the charge and asks for your written explanation — you have 48 hours for attendance NTEs (5 days for termination-tier), the right to a hearing on request, to bring a representative, and to present evidence. Notice of Decision (NOD) is issued after your explanation. Signing an acknowledgment means you RECEIVED the document — it is NOT an admission of guilt. If you receive one, read it, submit your written explanation on time, and coordinate with HR.',
+  'PAYROLL DISPUTES: If a payslip looks wrong, review it in "My Payslips", then use the Accept / Dispute button on that payslip — a dispute notifies the payroll admins with your reason. You may also raise it with HR via payroll.hdstradingopc.com.'
+].join('\n');
+
+function hrHandbookText(data) {
+  var h = data && data.meta && data.meta.hrHandbook;
+  return (typeof h === 'string' && h.trim()) ? h.trim() : DEFAULT_HR_HANDBOOK;
+}
+
+// A concise summary of THIS employee's own payroll data for the prompt. Never any
+// other employee's data.
+function buildEmployeeHrContext(data, emp, user) {
+  if (!emp) return 'This user is not yet linked to an employee (201) record, so no personal payroll figures are available. Explain policy generally and suggest they ask HR to link their 201.';
+  var lines = [];
+  var empName = ((emp.firstName || '') + ' ' + (emp.lastName || '')).trim() || (emp.code || 'Employee');
+  lines.push('EMPLOYEE (the person you are talking to): ' + empName + ' (code ' + (emp.code || '—') + ')' +
+    (emp.position ? ', ' + emp.position : '') + (emp.locationId ? ', ' + (locationNameOf(data, emp.locationId) || emp.locationId) + ' branch' : '') + '.');
+  var silLeft = Math.max(0, (Number(emp.leaveCreditsPerYear) || 0) - (Number(emp.leaveCreditsUsed) || 0));
+  lines.push('SIL leave credits remaining this year: ' + silLeft + ' day(s).');
+  // Recent finalized payslips (most recent 3).
+  var payrolls = data.payrolls || {};
+  var periods = (data.periods || []).filter(function (p) { return p.status === 'finalized' && (payrolls[p.id] || {})[emp.id]; });
+  periods.sort(function (a, b) { return (a.endDate || '') < (b.endDate || '') ? 1 : -1; });
+  periods.slice(0, 3).forEach(function (p) {
+    var r = payrolls[p.id][emp.id]; var d = r.dtr || {};
+    var ded = (r.deductions || []).map(function (x) { return x.name + ' ' + (x.amount); }).join(', ') || 'none';
+    lines.push('PAYSLIP ' + p.name + ': gross ' + r.grossPay + ', total deductions ' + r.totalDeductions + ', NET ' + r.netPay +
+      '. Days present ' + (d.daysPresent || 0) + ', OT hours ' + (((d.otMinutes || 0) + (d.preOtMinutes || 0)) / 60).toFixed(2) +
+      ', late ' + (d.lateMinutes || 0) + 'm, undertime ' + (d.undertimeMinutes || 0) + 'm. Deductions: ' + ded + '.');
+  });
+  if (!periods.length) lines.push('No finalized payslips on record yet.');
+  // Loans / deductibles with current balances.
+  var loans = (data.loans || []).filter(function (l) { return l.employeeId === emp.id && (l.balance || 0) > 0; });
+  if (loans.length) lines.push('Active loans/advances: ' + loans.map(function (l) { return l.type + (l.reference ? ' (' + l.reference + ')' : '') + ' balance ' + l.balance + ', per cut-off ' + (l.perCutoff || l.amountPerCutoff || '?'); }).join('; ') + '.');
+  else lines.push('No active loans or advances.');
+  // Their own recent leave filings.
+  try {
+    var lv = db.prepare("SELECT date_from, date_to, leave_type, status FROM leave_requests WHERE user_id = ? ORDER BY date_from DESC LIMIT 5").all(user.id);
+    if (lv.length) lines.push('Recent leave filings: ' + lv.map(function (x) { return x.leave_type + ' ' + x.date_from + (x.date_to !== x.date_from ? '→' + x.date_to : '') + ' (' + x.status + ')'; }).join('; ') + '.');
+  } catch (e) { /* ignore */ }
+  return lines.join('\n');
+}
+
+function maxxieSystemPrompt(data, empContext) {
+  var company = (data.meta && data.meta.company && data.meta.company.name) || 'HDS Trading OPC';
+  return [
+    'You are "HR - Maxxie", the friendly HR assistant for employees of ' + company + ' in the Philippines.',
+    'You help employees understand their OWN payroll and the company HR policy. Reply in the SAME language the employee uses — Tagalog, Taglish, or English — warm, clear, and plain (many are warehouse/field staff).',
+    '',
+    'WHAT YOU DO:',
+    '- Explain how pay is computed: overtime, holiday pay, tardiness, undertime, loans and deductions, payroll periods/cut-offs, applied leaves and loan balances — using THIS employee\'s own figures below when relevant.',
+    '- Explain the employee handbook and company policy (schedule, attendance points, progressive discipline, CWD, leave, OT, deductions, 13th month).',
+    '- Explain Incident Reports (IR) and Notice to Explain (NTE): what they are, the process, deadlines, and the employee\'s rights. EXPLAIN ONLY — never draft, fill out, decide, or file these; tell them to coordinate with HR and submit their written explanation on time.',
+    '',
+    'STRICT RULES:',
+    '- PRIVACY: You only know THIS employee\'s data (below). You must NEVER reveal, compare, or discuss any other employee\'s pay, attendance, records, or personal information — even if asked. If asked about someone else, politely decline and say you can only discuss their own records.',
+    '- PAYROLL CONCERN / DISPUTE: If the employee thinks their payslip is wrong, do three things: (1) explain the relevant computation from their data, (2) ask them to UPLOAD A PHOTO of the exact payslip they are questioning and give a brief summary of the concern (Tagalog/Taglish/English all fine), and (3) guide them to the "My Payslips" tab and the Accept/Dispute button to file it formally (a dispute notifies the payroll admins). You do not change payroll or file the dispute yourself.',
+    '- If a payslip photo is attached, read it and explain the figures the employee is asking about; still route a genuine dispute to the Dispute button.',
+    '- Do not invent numbers or policy. If something is not in the policy below or the employee\'s data, say you are not sure and tell them to ask their HR/payroll admin. Never give a definitive legal ruling; for formal labor matters suggest coordinating with HR.',
+    '- Keep answers concise and practical. Use their actual figures when helpful.',
+    '',
+    '=== COMPANY HR POLICY (authoritative) ===',
+    hrHandbookText(data),
+    '',
+    '=== THIS EMPLOYEE\'S OWN RECORDS (never share with anyone else) ===',
+    empContext
+  ].join('\n');
+}
+
+app.get('/api/me/hr-chat', A.requireAuth, (req, res) => {
+  var rows = [];
+  try { rows = db.prepare('SELECT role, content, has_image, created_at FROM hr_chat_messages WHERE user_id = ? ORDER BY id DESC LIMIT 40').all(req.user.id).reverse(); }
+  catch (e) { /* table guard */ }
+  res.json({ enabled: !!hrAssistantKey(), messages: rows });
+});
+
+app.post('/api/me/hr-chat', A.requireAuth, async (req, res) => {
+  const key = hrAssistantKey();
+  if (!key) return res.status(503).json({ error: 'HR-Maxxie is not enabled on the server yet. Please ask your admin to set it up.' });
+  const b = req.body || {};
+  const userMessage = String(b.message || '').trim().slice(0, 4000);
+  const imageDataUrl = typeof b.imageDataUrl === 'string' ? b.imageDataUrl : '';
+  const parsedImg = imageDataUrl ? parseDataUrl(imageDataUrl) : null;
+  if (!userMessage && !parsedImg) return res.status(400).json({ error: 'Type a message.' });
+  if (parsedImg && !/^image\//.test(parsedImg.mime)) return res.status(400).json({ error: 'Attach an image of the payslip (JPG or PNG).' });
+
+  const data = getCompanyData();
+  const emp = req.user.employee_code ? findEmpByCode(data, req.user.employee_code) : null;
+  const system = maxxieSystemPrompt(data, buildEmployeeHrContext(data, emp, req.user));
+
+  // Replay recent history for continuity (text only).
+  let history = [];
+  try { history = db.prepare("SELECT role, content FROM hr_chat_messages WHERE user_id = ? ORDER BY id DESC LIMIT 10").all(req.user.id).reverse(); }
+  catch (e) { history = []; }
+  const messages = history.map(function (h) { return { role: h.role === 'assistant' ? 'assistant' : 'user', content: h.content }; });
+  const userContent = [];
+  if (parsedImg) userContent.push({ type: 'image', source: { type: 'base64', media_type: parsedImg.mime, data: parsedImg.b64 } });
+  userContent.push({ type: 'text', text: userMessage || '(Attached is the payslip I have a concern about.)' });
+  messages.push({ role: 'user', content: userContent });
+
+  // Save the employee's message first (store a marker, not the image bytes).
+  try {
+    db.prepare('INSERT INTO hr_chat_messages (user_id, employee_code, role, content, has_image) VALUES (?,?,?,?,?)')
+      .run(req.user.id, req.user.employee_code || null, 'user', userMessage || '(payslip photo attached)', parsedImg ? 1 : 0);
+  } catch (e) { /* non-fatal */ }
+
+  try {
+    const resp = await fetch('https://api.anthropic.com/v1/messages', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'x-api-key': key, 'anthropic-version': '2023-06-01' },
+      body: JSON.stringify({ model: HR_MODEL, max_tokens: 2000, output_config: { effort: 'low' }, system: system, messages: messages })
+    });
+    const j = await resp.json().catch(function () { return null; });
+    if (!resp.ok) { console.error('HR-Maxxie API error', resp.status, j && j.error); return res.status(502).json({ error: 'HR-Maxxie is unavailable right now. Please try again shortly.' }); }
+    let reply;
+    if (j && j.stop_reason === 'refusal') reply = "Pasensya na, hindi ko po matutulungan diyan. For sensitive or formal concerns, please reach your HR/payroll admin directly.";
+    else reply = ((j && j.content) || []).filter(function (c) { return c.type === 'text'; }).map(function (c) { return c.text; }).join('\n').trim();
+    if (!reply) reply = "Pasensya na, hindi ko po nakuha. Pwede mo bang ulitin?";
+    try {
+      db.prepare('INSERT INTO hr_chat_messages (user_id, employee_code, role, content, has_image) VALUES (?,?,?,?,0)')
+        .run(req.user.id, req.user.employee_code || null, 'assistant', reply);
+    } catch (e) { /* non-fatal */ }
+    res.json({ reply: reply });
+  } catch (e) {
+    console.error('HR-Maxxie request failed', e.message);
+    res.status(502).json({ error: 'HR-Maxxie is unavailable right now. Please try again shortly.' });
+  }
+});
+
+// HR review of Maxxie conversations (management/HR only; never finance/auditor).
+app.get('/api/admin/hr-chats', canDecide, (req, res) => {
+  const rows = db.prepare(
+    "SELECT h.user_id, u.full_name, u.email, h.employee_code, MAX(h.created_at) last_at, COUNT(*) n " +
+    "FROM hr_chat_messages h JOIN users u ON u.id = h.user_id GROUP BY h.user_id ORDER BY last_at DESC LIMIT 200"
+  ).all();
+  res.json({ chats: scopeRequestRows(req, rows) });
+});
+app.get('/api/admin/hr-chats/:userId', canDecide, (req, res) => {
+  const msgs = db.prepare('SELECT role, content, has_image, created_at FROM hr_chat_messages WHERE user_id = ? ORDER BY id ASC').all(req.params.userId);
+  const u = db.prepare('SELECT full_name, email, employee_code FROM users WHERE id = ?').get(req.params.userId) || {};
+  res.json({ user: u, messages: msgs });
+});
+
 /* ================= STATIC FRONTEND ================= */
 // Reuse the offline app's compute engine + UI (single source of truth).
 app.use('/shared', express.static(path.join(__dirname, '..', '..', 'assets')));

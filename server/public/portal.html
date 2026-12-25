@@ -94,6 +94,7 @@
   </div>
   <nav class="tabs">
     <a href="#" class="active" data-tab="profile">My 201</a>
+    <a href="#" data-tab="maxxie">🤖 Ask HR-Maxxie</a>
     <a href="#" data-tab="bulletin">Bulletin</a>
     <a href="#" data-tab="dtr">My DTR</a>
     <a href="#" data-tab="schedule">My Schedule</a>
@@ -183,7 +184,7 @@
     function go(tab) {
       document.querySelectorAll('nav.tabs a').forEach(function (a) { a.classList.toggle('active', a.dataset.tab === tab); });
       ({ profile: viewProfile, dtr: viewDTR, leave: viewLeave, teamcal: viewTeamCal, overtime: viewOvertime, loans: viewLoans,
-         schedule: viewSchedule, bulletin: viewBulletin, payslips: viewPayslips, documents: viewDocuments, security: viewSecurity, teamdtr: viewTeamDtr, approvals: viewApprovals, finalpay: viewFinalPay })[tab]();
+         schedule: viewSchedule, bulletin: viewBulletin, payslips: viewPayslips, documents: viewDocuments, security: viewSecurity, teamdtr: viewTeamDtr, approvals: viewApprovals, finalpay: viewFinalPay, maxxie: viewMaxxie })[tab]();
     }
 
     // ---- bootstrap ----
@@ -1671,6 +1672,64 @@
           });
         });
       });
+    }
+
+    // ---- HR - Maxxie (HR chatbot) ----
+    function viewMaxxie() {
+      var view = document.getElementById('view');
+      view.innerHTML =
+        '<div class="card"><h2>🤖 HR - Maxxie</h2><div class="in">' +
+        '<p class="muted">Hi! Ako si <b>Maxxie</b>, your HR assistant. Itanong mo lang ang tungkol sa payroll mo — overtime, holiday pay, tardiness, undertime, loans, deductions, leaves — o kahit handbook/policy. English, Tagalog, o Taglish, ok lang lahat. ' +
+        'May concern ka ba sa payslip? <b>Mag-attach ng litrato ng payslip</b> at ikwento mo — tutulungan kitang unawain, tapos i-file mo sa <b>Dispute</b> button sa <b>My Payslips</b>.</p>' +
+        '<div id="mxLog" style="border:1px solid #e2e8f0;border-radius:8px;padding:10px;height:360px;overflow-y:auto;background:#f8fafc"></div>' +
+        '<div id="mxPreview" style="margin-top:6px"></div>' +
+        '<div style="display:flex;gap:6px;margin-top:8px;align-items:flex-end">' +
+        '<textarea id="mxInput" rows="2" placeholder="I-type ang tanong mo..." style="flex:1;padding:8px;box-sizing:border-box;resize:vertical"></textarea>' +
+        '<label class="btn" style="cursor:pointer;white-space:nowrap">📎<input type="file" id="mxImg" accept="image/*" style="display:none"></label>' +
+        '<button class="btn" id="mxSend">Send</button></div>' +
+        '<div id="mxMsg" class="msg"></div></div></div>';
+      var log = document.getElementById('mxLog');
+      var pendingImg = null;
+      function bubble(role, text) {
+        var mine = role === 'user';
+        return '<div style="margin:6px 0;display:flex;' + (mine ? 'justify-content:flex-end' : 'justify-content:flex-start') + '">' +
+          '<div style="max-width:82%;padding:8px 10px;border-radius:12px;white-space:pre-wrap;word-break:break-word;' +
+          (mine ? 'background:#0e2138;color:#fff' : 'background:#fff;border:1px solid #e2e8f0;color:#111') + '">' + esc(text) + '</div></div>';
+      }
+      function render(msgs) {
+        log.innerHTML = (msgs && msgs.length) ? msgs.map(function (m) { return bubble(m.role, (m.content || '') + (m.has_image ? ' 📎' : '')); }).join('')
+          : '<p class="muted">Walang mensahe pa. Magtanong ka lang! 😊</p>';
+        log.scrollTop = log.scrollHeight;
+      }
+      api('/api/me/hr-chat').then(function (r) {
+        if (r.body && r.body.enabled === false) document.getElementById('mxMsg').textContent = 'HR-Maxxie is not enabled yet. Please contact your admin.';
+        render((r.body && r.body.messages) || []);
+      });
+      document.getElementById('mxImg').addEventListener('change', function (e) {
+        var f = e.target.files[0], pv = document.getElementById('mxPreview');
+        if (!f) { pendingImg = null; pv.innerHTML = ''; return; }
+        var rd = new FileReader();
+        rd.onload = function () {
+          pendingImg = rd.result;
+          pv.innerHTML = '<span class="muted">📎 ' + esc(f.name) + ' <a href="#" id="mxClr">(remove)</a></span>';
+          var c = document.getElementById('mxClr'); if (c) c.onclick = function (ev) { ev.preventDefault(); pendingImg = null; pv.innerHTML = ''; document.getElementById('mxImg').value = ''; };
+        };
+        rd.readAsDataURL(f);
+      });
+      function send() {
+        var inp = document.getElementById('mxInput'), txt = (inp.value || '').trim(), msg = document.getElementById('mxMsg');
+        if (!txt && !pendingImg) { msg.textContent = 'Type a message or attach a payslip.'; return; }
+        var btn = document.getElementById('mxSend'); btn.disabled = true; msg.textContent = 'Maxxie is typing…';
+        log.insertAdjacentHTML('beforeend', bubble('user', (txt || '(payslip photo)') + (pendingImg ? ' 📎' : ''))); log.scrollTop = log.scrollHeight;
+        api('/api/me/hr-chat', { method: 'POST', body: JSON.stringify({ message: txt, imageDataUrl: pendingImg || '' }) }).then(function (r) {
+          btn.disabled = false; msg.textContent = '';
+          if (!r.ok || (r.body && r.body.error)) { msg.textContent = (r.body && r.body.error) || 'Could not send. Please try again.'; return; }
+          inp.value = ''; pendingImg = null; document.getElementById('mxPreview').innerHTML = ''; document.getElementById('mxImg').value = '';
+          log.insertAdjacentHTML('beforeend', bubble('assistant', (r.body && r.body.reply) || '')); log.scrollTop = log.scrollHeight;
+        });
+      }
+      document.getElementById('mxSend').addEventListener('click', send);
+      document.getElementById('mxInput').addEventListener('keydown', function (e) { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); send(); } });
     }
 
     function viewDocuments() {
