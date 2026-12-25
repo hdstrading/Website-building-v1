@@ -1364,7 +1364,7 @@
       var dtrDetail = '';
       if (dtr.details && dtr.details.length) {
         var drows = dtr.details.map(function (d) {
-          var dl = PS_DAY[d.dayType] || d.dayType; if (d.restDay) dl += ' (RD)';
+          var dl = PS_DAY[d.dayType] || d.dayType; if (d.restDay) dl += ' (RD)'; if (d.holidayForfeited) dl += ' — unpaid (absent before)';
           if (d.workMode === 'wfh') dl += ' (WFH)'; else if (d.workMode === 'field') dl += ' (FW)';
           var regCell;
           if (d.absent) regCell = 'ABSENT';
@@ -1555,7 +1555,7 @@
       var dtrDetail = '';
       if (dtr.details && dtr.details.length) {
         var drows = dtr.details.map(function (d) {
-          var dl = PS_DAY[d.dayType] || d.dayType; if (d.restDay) dl += ' (RD)';
+          var dl = PS_DAY[d.dayType] || d.dayType; if (d.restDay) dl += ' (RD)'; if (d.holidayForfeited) dl += ' — unpaid (absent before)';
           if (d.workMode === 'wfh') dl += ' (WFH)'; else if (d.workMode === 'field') dl += ' (FW)';
           var regCell;
           if (d.absent) regCell = 'ABSENT';

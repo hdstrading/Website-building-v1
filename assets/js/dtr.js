@@ -331,6 +331,24 @@
       regularHolidayPay: 0, specialHolidayPay: 0, restDayPay: 0,
       details: []
     };
+    // DOLE regular-holiday rule: an UNWORKED regular holiday is paid (100% of the
+    // daily rate) only when the employee was present, or on PAID leave, on the
+    // scheduled workday immediately preceding it. Rest days and other unworked
+    // holidays before it are skipped (looking back to the last real workday). Being
+    // absent — or on unpaid / UAL leave — that day forfeits the holiday pay. If no
+    // preceding workday exists in this period's DTR, we don't withhold (can't prove
+    // an absence from a day we don't have; e.g. a holiday on the period's first day).
+    function regHolidayEntitled(detailsSoFar) {
+      for (var j = detailsSoFar.length - 1; j >= 0; j--) {
+        var d = detailsSoFar[j];
+        var holidayType = /hol|special/.test(d.dayType || '');
+        if (d.restDay || (holidayType && d.workedMinutes === 0)) continue; // non-working day → look further back
+        if (d.workedMinutes > 0) return true;                  // present
+        if (d.paidLeave && d.leaveType !== 'UAL') return true; // on paid leave
+        return false;                                          // absent / UAL → forfeit
+      }
+      return true;
+    }
     (days || []).forEach(function (d) {
       var r = computeDay(d, opts);
       var pay = computeDayPay(r, hourlyRate);
@@ -345,7 +363,10 @@
       //  - Special non-working day not worked => no work, no pay (nothing added).
       if (!r.absent && r.workedMinutes === 0) {
         if (r.leaveType === 'UAL') { summary.unpaidLeaveDays++; r.unpaidLeave = true; }
-        else if (/regular_hol/.test(r.dayType)) { summary.holidayDaysUnworked++; r.unworkedHoliday = true; }
+        else if (/regular_hol/.test(r.dayType)) {
+          if (regHolidayEntitled(summary.details)) { summary.holidayDaysUnworked++; r.unworkedHoliday = true; }
+          else { r.unworkedHoliday = false; r.holidayForfeited = true; }
+        }
         else if (r.paidLeave) {
           summary.leaveDaysRequested++;
           summary.leaveDays.push({ date: r.date, type: r.leaveType || '' });
