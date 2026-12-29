@@ -191,6 +191,16 @@
     // ---- bootstrap ----
     api('/api/auth/me').then(function (me) {
       if (!me.body.user) { location.href = '/'; return; }
+      // System under maintenance: everyone but super admins is locked out.
+      if (me.body.maintenance && me.body.user.role !== 'superadmin') {
+        document.body.innerHTML = '<div style="max-width:420px;margin:12vh auto;text-align:center;font-family:system-ui,Arial,sans-serif;color:#111">' +
+          '<div style="font-size:48px">🛠</div>' +
+          '<h2 style="margin:8px 0">System under maintenance</h2>' +
+          '<p style="color:#555">We’re applying updates right now. Please check back in a little while — your data is safe.</p>' +
+          '<p><a href="/">Back to sign in</a></p></div>';
+        api('/api/auth/logout', { method: 'POST' });
+        return;
+      }
       if (me.body.user.mustChangePassword) { location.href = '/'; return; } // set a new password first
       var role = me.body.user.role;
       if (role !== 'employee' && role !== 'supervisor') { location.href = '/app'; return; }
