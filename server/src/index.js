@@ -5,7 +5,7 @@
 const path = require('path');
 const express = require('express');
 const cookieParser = require('cookie-parser');
-const { db, emptyCompanyData } = require('./db');
+const { db, emptyCompanyData, getSetting, setSetting } = require('./db');
 const A = require('./auth');
 const mailer = require('./mailer');
 const inbound = require('./inbound-mail');
@@ -34,6 +34,31 @@ app.use(function (req, res, next) {
     if (!allowed) return res.status(403).json({ error: 'Please set a new password before continuing.', code: 'MUST_CHANGE_PASSWORD' });
   }
   next();
+});
+
+// ---- System maintenance mode -------------------------------------------------
+// A super admin can put the whole system "under maintenance" while updates are
+// applied. While it's on, only super admins may use the API; everyone else is
+// locked out (they keep seeing a maintenance screen). The flag lives in
+// app_settings so it survives restarts.
+function maintenanceOn() { return getSetting('maintenance_mode') === '1'; }
+
+app.use(function (req, res, next) {
+  if (!maintenanceOn()) return next();
+  if (req.user && req.user.role === 'superadmin') return next();
+  if (req.path.indexOf('/api/') !== 0) return next(); // let pages/static load; client shows the screen
+  // Let everyone still check who they are, log out, and attempt login (the login
+  // route itself blocks non-super-admins — and a logged-out super admin must
+  // always be able to get back in to turn maintenance off).
+  const allowed =
+    (req.method === 'GET' && req.path === '/api/auth/me') ||
+    (req.method === 'POST' && req.path === '/api/auth/logout') ||
+    (req.method === 'POST' && req.path === '/api/auth/login');
+  if (allowed) return next();
+  return res.status(503).json({
+    error: 'The system is temporarily under maintenance. Please try again shortly.',
+    code: 'MAINTENANCE'
+  });
 });
 
 // Public base URL for links in emails (env override, else derive from request).
@@ -678,12 +703,26 @@ app.post('/api/auth/login', (req, res) => {
   }
   if (user.status === 'pending') return res.status(403).json({ error: 'Your account is awaiting administrator approval.' });
   if (user.status === 'disabled') return res.status(403).json({ error: 'Your account has been disabled.' });
+  if (maintenanceOn() && user.role !== 'superadmin') {
+    return res.status(403).json({ error: 'The system is temporarily under maintenance. Please try again shortly.', code: 'MAINTENANCE' });
+  }
   A.issueToken(res, user);
   res.json({ user: A.publicUser(user), mustChangePassword: !!user.must_change_password });
 });
 
 app.post('/api/auth/logout', (req, res) => { A.clearToken(res); res.json({ ok: true }); });
-app.get('/api/auth/me', (req, res) => res.json({ user: A.publicUser(req.user) }));
+app.get('/api/auth/me', (req, res) => res.json({ user: A.publicUser(req.user), maintenance: maintenanceOn() }));
+
+// Super admin: read / toggle system maintenance mode.
+app.get('/api/admin/maintenance', A.requireRole('superadmin'), (req, res) => {
+  res.json({ on: maintenanceOn() });
+});
+app.post('/api/admin/maintenance', A.requireRole('superadmin'), (req, res) => {
+  const on = !!(req.body && req.body.on);
+  setSetting('maintenance_mode', on ? '1' : '0');
+  audit(req, 'update', 'system', on ? 'Maintenance mode turned ON' : 'Maintenance mode turned OFF');
+  res.json({ on: on });
+});
 
 // Set a new password (voluntary change, or the forced change after an admin
 // issued a temporary one). Verifies the current password and clears the flag.

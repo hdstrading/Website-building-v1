@@ -414,7 +414,26 @@ CREATE TABLE IF NOT EXISTS time_cards (
 );
 CREATE INDEX IF NOT EXISTS idx_timecards_user ON time_cards(user_id);
 CREATE INDEX IF NOT EXISTS idx_timecards_period ON time_cards(period_id);
+
+-- Simple global key/value for app-wide switches (e.g. maintenance mode).
+CREATE TABLE IF NOT EXISTS app_settings (
+  key TEXT PRIMARY KEY,
+  value TEXT,
+  updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
 `);
+
+// Tiny key/value helpers for app_settings (global switches).
+function getSetting(key) {
+  const row = db.prepare('SELECT value FROM app_settings WHERE key = ?').get(key);
+  return row ? row.value : null;
+}
+function setSetting(key, value) {
+  db.prepare(
+    "INSERT INTO app_settings (key, value, updated_at) VALUES (?, ?, datetime('now')) " +
+    "ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at"
+  ).run(key, value == null ? null : String(value));
+}
 
 // Seed the single company row with an empty data document if missing.
 function emptyCompanyData() {
@@ -435,4 +454,4 @@ if (!db.prepare('SELECT 1 FROM companies WHERE id = 1').get()) {
     .run('My Company', JSON.stringify(emptyCompanyData()));
 }
 
-module.exports = { db, emptyCompanyData };
+module.exports = { db, emptyCompanyData, getSetting, setSetting };

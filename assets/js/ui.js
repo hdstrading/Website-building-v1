@@ -103,6 +103,14 @@
       return as < bs ? -1 : as > bs ? 1 : 0;
     });
   }
+  // A period's calendar year / month (1-12), from its coverage end (else pay date
+  // / start). Used by the Run-Payroll filters. Returns null when undatable.
+  function periodYMD(p) {
+    var d = (p && (p.endDate || p.payDate || p.startDate)) || '';
+    var dt = d ? new Date(d + 'T00:00:00') : null;
+    if (!dt || isNaN(dt.getTime())) return null;
+    return { year: dt.getFullYear(), month: dt.getMonth() + 1 };
+  }
   // The period to show by default on load/refresh: the one whose coverage
   // contains today (the cut-off currently being processed); else the nearest
   // upcoming period by pay date; else the most recent one.
@@ -1385,20 +1393,64 @@
   }
 
   /* ===================== RUN PAYROLL ===================== */
+  var MONTH_NAMES = ['January', 'February', 'March', 'April', 'May', 'June',
+    'July', 'August', 'September', 'October', 'November', 'December'];
+
   function viewPayroll(v) {
-    var periods = periodsChrono(scopePeriods(S.list('periods')));
-    var pid = state.selectedPeriod || defaultPeriodId(periods);
+    // All periods visible in the current (sidebar) location scope, chronological.
+    var allPeriods = periodsChrono(scopePeriods(S.list('periods')));
+    var f = state.periodFilter || (state.periodFilter = { year: '', month: '', locationId: '' });
+
+    // Years actually present among the visible periods (newest first).
+    var yearSet = {};
+    allPeriods.forEach(function (p) { var y = periodYMD(p); if (y) yearSet[y.year] = 1; });
+    var years = Object.keys(yearSet).map(Number).sort(function (a, b) { return b - a; });
+
+    // A central admin can filter by branch here; a branch-locked admin can't
+    // (they only ever see their own branch's periods).
+    var showLoc = locations().length && !IS_SCOPED;
+
+    // Apply the Year / Month / Location filters to the dropdown list.
+    var periods = allPeriods.filter(function (p) {
+      var y = periodYMD(p);
+      if (f.year && (!y || String(y.year) !== String(f.year))) return false;
+      if (f.month && (!y || String(y.month) !== String(f.month))) return false;
+      if (f.locationId && p.locationId !== f.locationId) return false;
+      return true;
+    });
+
+    // Keep a valid selection within the filtered list.
+    var pid = state.selectedPeriod;
+    if (!pid || !periods.some(function (p) { return p.id === pid; })) pid = defaultPeriodId(periods);
     state.selectedPeriod = pid;
 
-    var header = card('Payroll Periods',
-      (periods.length ? '<div class="inline">' + select('period', periods.map(function (p) { return [p.id, p.name + ' (' + p.status + ')']; }), pid) +
+    function opt(sel, val, label) { return '<option value="' + val + '"' + (String(sel) === String(val) ? ' selected' : '') + '>' + esc(label) + '</option>'; }
+    var yearSel = '<label class="fld" style="max-width:130px"><span class="fld-label">Year</span><select name="pf-year" class="sel">' +
+      opt(f.year, '', 'All years') + years.map(function (y) { return opt(f.year, y, y); }).join('') + '</select></label>';
+    var monthSel = '<label class="fld" style="max-width:150px"><span class="fld-label">Month</span><select name="pf-month" class="sel">' +
+      opt(f.month, '', 'All months') + MONTH_NAMES.map(function (nm, i) { return opt(f.month, i + 1, nm); }).join('') + '</select></label>';
+    var locSel = showLoc ? '<label class="fld" style="max-width:180px"><span class="fld-label">Location</span><select name="pf-loc" class="sel">' +
+      opt(f.locationId, '', 'All locations') + locations().map(function (l) { return opt(f.locationId, l.id, l.name); }).join('') + '</select></label>' : '';
+
+    var filterRow = '<div class="inline" style="margin-bottom:10px;align-items:flex-end;flex-wrap:wrap">' + yearSel + monthSel + locSel + '</div>';
+    var selectRow = periods.length
+      ? '<div class="inline">' + select('period', periods.map(function (p) { return [p.id, p.name + ' (' + p.status + ')']; }), pid) +
         '<button class="btn-sm" id="editPeriod">Edit Period</button>' +
-        '<button class="btn-sm btn-danger" id="delPeriod">Delete Period</button></div>' : '<p class="muted">No periods yet.</p>'),
+        '<button class="btn-sm btn-danger" id="delPeriod">Delete Period</button></div>'
+      : (allPeriods.length ? '<p class="muted">No periods match these filters.</p>' : '<p class="muted">No periods yet.</p>');
+
+    var header = card('Payroll Periods', filterRow + selectRow,
       '<button class="btn" id="addPeriod">+ New Period</button>');
 
     v.innerHTML = header + '<div id="runArea"></div>';
 
     v.querySelector('#addPeriod').addEventListener('click', function () { periodForm(); });
+    function onFilter(key) {
+      return function (e) { state.periodFilter[key] = e.target.value; state.selectedPeriod = null; renderView(); };
+    }
+    var yf = v.querySelector('[name=pf-year]'); if (yf) yf.addEventListener('change', onFilter('year'));
+    var mf = v.querySelector('[name=pf-month]'); if (mf) mf.addEventListener('change', onFilter('month'));
+    var lf = v.querySelector('[name=pf-loc]'); if (lf) lf.addEventListener('change', onFilter('locationId'));
     var sel = v.querySelector('[name=period]');
     if (sel) sel.addEventListener('change', function (e) { state.selectedPeriod = e.target.value; renderView(); });
     var ep = v.querySelector('#editPeriod');
@@ -2590,7 +2642,8 @@
         '</td><td><input class="t13-basic" type="number" step="0.01" value="' + basicFor(e) + '" style="width:130px"></td>' +
         '<td class="num t13-pay">—</td>' +
         '<td><input class="t13-rel" type="number" step="0.01" value="' + releasedFor(e) + '" style="width:110px"></td>' +
-        '<td class="num t13-bal">—</td><td class="num t13-tax">—</td></tr>';
+        '<td class="num t13-bal">—</td><td class="num t13-tax">—</td>' +
+        '<td><button class="btn-sm t13-slip" data-emp="' + e.id + '">Slip</button></td></tr>';
     }).join('');
 
     v.innerHTML =
@@ -2606,10 +2659,10 @@
         (emps.length ?
           '<div class="dtr-scroll"><table class="tbl rpt-tbl"><thead><tr><th>Code</th><th>Name</th>' +
           '<th>Basic Salary Earned</th><th class="num">13th Month Pay</th>' +
-          '<th>Advance Released</th><th class="num">Balance to Release</th><th class="num">Taxable (&gt;₱90k)</th>' +
+          '<th>Advance Released</th><th class="num">Balance to Release</th><th class="num">Taxable (&gt;₱90k)</th><th></th>' +
           '</tr></thead><tbody id="t13rows">' + rows + '</tbody>' +
           '<tfoot><tr><td colspan="3"><b>TOTALS</b></td><td class="num"><b id="t13totPay">—</b></td>' +
-          '<td></td><td class="num"><b id="t13totBal">—</b></td><td class="num"><b id="t13totTax">—</b></td></tr></tfoot>' +
+          '<td></td><td class="num"><b id="t13totBal">—</b></td><td class="num"><b id="t13totTax">—</b></td><td></td></tr></tfoot>' +
           '</table></div>'
           : '<p class="muted">No active employees.</p>'),
         (emps.length ?
@@ -2659,6 +2712,172 @@
       printHTML('13th Month Pay ' + year, thirteenthPrintHTML(year));
     });
     v.querySelector('#t13csv').addEventListener('click', function () { exportThirteenthCSV(year); });
+    v.querySelectorAll('.t13-slip').forEach(function (btn) {
+      btn.addEventListener('click', function () {
+        var tr = btn.closest('tr');
+        var emp = S.find('employees', btn.dataset.emp);
+        if (!emp) return;
+        var basic = parseFloat(tr.querySelector('.t13-basic').value) || 0;
+        var released = parseFloat(tr.querySelector('.t13-rel').value) || 0;
+        printHTML('13th Month Pay Slip — ' + name(emp) + ' ' + year,
+          thirteenthSlipHTML(emp, year, basic, released));
+      });
+    });
+  }
+
+  // ---- Per-employee 13th-month computation slip ----------------------------
+  // Pulls every finalized payroll for the employee in the calendar year and
+  // builds a detailed slip: Part A (basic pay per payroll, less tardiness &
+  // undertime), Part B (the ÷12 computation and net to release) and Part C
+  // (amounts paid during the year that the 13th month does NOT count).
+  function thirteenthSlipData(emp, year) {
+    var round2 = PH.statutory.round2;
+    var pol = (S.db.meta && S.db.meta.thirteenthPolicy) || {};
+    var deductTardy = pol.deductTardiness !== false;
+    var rows = [];
+    var partC = { holiday: 0, leave: 0, commission: 0, bonus: 0, allowance: 0, other: 0 };
+
+    // Finalized periods for this employee in the year, chronological.
+    var periods = periodsChrono(S.list('periods').filter(function (p) {
+      return periodYear(p) === year && (S.db.payrolls[p.id] || {})[emp.id];
+    }));
+
+    periods.forEach(function (p) {
+      var run = (S.db.payrolls[p.id] || {})[emp.id];
+      if (!run) return;
+      var basic = 0;
+      (run.earnings || []).forEach(function (e) {
+        if (/^Basic Pay/.test(e.name)) { basic += e.amount; return; }
+        // Everything else was paid during the year but is NOT part of the 13th.
+        if (e.kind === 'holiday' || /^Overtime Pay$/.test(e.name) || /^Night Differential$/.test(e.name)) partC.holiday += e.amount;
+        else if (/Leave Pay \(/.test(e.name)) partC.leave += e.amount;
+        else if (e.kind === 'commission') partC.commission += e.amount;
+        else if (e.kind === 'bonus' || e.kind === 'benefit') partC.bonus += e.amount;
+        else if (e.kind === 'allowance') partC.allowance += e.amount;
+        else partC.other += e.amount;
+      });
+      var tardy = (run.dtr && run.dtr.lateDeduction) || 0;
+      var ut = (run.dtr && run.dtr.undertimeDeduction) || 0;
+      var netBasic = round2(basic - (deductTardy ? (tardy + ut) : 0));
+      rows.push({
+        payDate: p.payDate || p.endDate || '', cutoff: cutoffLabel(p),
+        basic: round2(basic), tardy: round2(tardy), ut: round2(ut), netBasic: netBasic
+      });
+    });
+
+    var totBasic = round2(rows.reduce(function (s, r) { return s + r.basic; }, 0));
+    var totTardy = round2(rows.reduce(function (s, r) { return s + r.tardy; }, 0));
+    var totUt = round2(rows.reduce(function (s, r) { return s + r.ut; }, 0));
+    var netBasicHist = round2(rows.reduce(function (s, r) { return s + r.netBasic; }, 0));
+    return {
+      rows: rows, deductTardy: deductTardy,
+      totBasic: totBasic, totTardy: totTardy, totUt: totUt, netBasicHist: netBasicHist,
+      partC: partC, partCtotal: round2(partC.holiday + partC.leave + partC.commission + partC.bonus + partC.allowance + partC.other),
+      first: rows.length ? rows[0] : null, count: rows.length
+    };
+  }
+
+  function cutoffLabel(p) {
+    function d(x) { if (!x) return ''; var dt = new Date(x + 'T00:00:00'); return isNaN(dt.getTime()) ? x : dt.toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' }); }
+    if (p.startDate && p.endDate) return d(p.startDate) + ' – ' + d(p.endDate);
+    return d(p.payDate || p.endDate || p.startDate);
+  }
+  function dMedium(x) { if (!x) return '—'; var dt = new Date(x + 'T00:00:00'); return isNaN(dt.getTime()) ? x : dt.toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' }); }
+
+  function thirteenthSlipHTML(emp, year, basicOverride, released) {
+    var round2 = PH.statutory.round2;
+    var d = thirteenthSlipData(emp, year);
+    // The figure the 13th month is actually computed on: the admin's edited
+    // "Basic Salary Earned" (which already nets absences/tardiness/undertime per
+    // policy). Falls back to the history total when not overridden.
+    var netBasic = (basicOverride != null && !isNaN(basicOverride)) ? round2(basicOverride) : d.netBasicHist;
+    var pay = round2(netBasic / 12);
+    var taxable = round2(Math.max(0, pay - TAX_EXEMPT_13TH));
+    var rel = round2(released || 0);
+    var net = round2(pay - taxable - rel);
+    var co = S.db.meta.company || {};
+
+    var partARows = d.rows.map(function (r) {
+      return '<tr><td>' + esc(dMedium(r.payDate)) + '</td><td>' + esc(r.cutoff) + '</td>' +
+        '<td class="num">' + money(r.basic) + '</td>' +
+        '<td class="num">' + (r.tardy ? '(' + money(r.tardy) + ')' : '–') + '</td>' +
+        '<td class="num">' + (r.ut ? '(' + money(r.ut) + ')' : '–') + '</td>' +
+        '<td class="num">' + money(r.netBasic) + '</td></tr>';
+    }).join('');
+
+    function cRow(label, amt) {
+      if (!amt) return '';
+      return '<tr><td>' + esc(label) + '</td><td class="num">' + money(amt) + '</td></tr>';
+    }
+    var partCbody = cRow('Holiday pay, premium & overtime (holiday / rest-day / OT / night diff.)', d.partC.holiday) +
+      cRow('Paid leave (vacation, sick, emergency)', d.partC.leave) +
+      cRow('Sales commission', d.partC.commission) +
+      cRow('Bonuses & incentives', d.partC.bonus) +
+      cRow('Allowances (transport, meal, rice, etc.)', d.partC.allowance) +
+      cRow('Other pay', d.partC.other);
+
+    var sty = '<style>' +
+      '.t13slip{font-family:Arial,Helvetica,sans-serif;color:#111;max-width:760px;margin:0 auto}' +
+      '.t13slip h2{margin:0 0 2px;font-size:18px}.t13slip h3{margin:16px 0 6px;font-size:13px;border-bottom:1px solid #ccc;padding-bottom:3px}' +
+      '.t13slip .muted{color:#555;font-size:11px}' +
+      '.t13slip table{width:100%;border-collapse:collapse;font-size:11px;margin-top:4px}' +
+      '.t13slip th,.t13slip td{border:1px solid #d0d0d0;padding:3px 6px;text-align:left}' +
+      '.t13slip th{background:#f1f3f6}.t13slip .num{text-align:right;white-space:nowrap}' +
+      '.t13slip .kv td{border:none;padding:2px 4px}.t13slip .kv .num{font-weight:600}' +
+      '.t13slip .big{font-size:14px;font-weight:700}.t13slip tfoot td{font-weight:700;background:#f8f9fb}' +
+      '.t13slip .hd{display:flex;justify-content:space-between;align-items:flex-start}' +
+      '.t13slip .sign{margin-top:28px;display:flex;justify-content:space-between;gap:20px;font-size:11px}' +
+      '.t13slip .sign div{flex:1;text-align:center}.t13slip .sign .ln{margin-top:34px;border-top:1px solid #333;padding-top:3px}' +
+      '</style>';
+
+    var hdr = '<div class="hd"><div><h2>' + esc(co.name || 'HDS Trading OPC') + '</h2>' +
+      '<div class="muted">13th Month Pay Computation Slip — ' + year + '</div></div>' +
+      '<div class="muted" style="text-align:right"><b>CONFIDENTIAL</b><br>For the named employee only</div></div>';
+
+    var info = '<table class="kv" style="margin-top:10px"><tr>' +
+      '<td style="width:50%"><b>Employee:</b> ' + esc(name(emp)) + '</td>' +
+      '<td><b>Employee No.:</b> ' + esc(emp.code || '—') + '</td></tr>' +
+      '<tr><td><b>Payrolls counted:</b> ' + d.count + (d.first ? ' (first: ' + esc(dMedium(d.first.payDate)) + ')' : '') + '</td>' +
+      '<td><b>Prepared:</b> ' + esc(dMedium(todayISO())) + ' — Finance</td></tr></table>';
+
+    var partA = '<h3>A. Basic pay for days worked, per payroll (₱)</h3>' +
+      (d.rows.length
+        ? '<table><thead><tr><th>Pay date</th><th>Cut-off</th><th class="num">Basic pay (days worked)</th>' +
+          '<th class="num">Tardiness</th><th class="num">Undertime</th><th class="num">Net basic</th></tr></thead>' +
+          '<tbody>' + partARows + '</tbody>' +
+          '<tfoot><tr><td colspan="2">Total</td><td class="num">' + money(d.totBasic) + '</td>' +
+          '<td class="num">' + (d.totTardy ? '(' + money(d.totTardy) + ')' : '–') + '</td>' +
+          '<td class="num">' + (d.totUt ? '(' + money(d.totUt) + ')' : '–') + '</td>' +
+          '<td class="num">' + money(d.netBasicHist) + '</td></tr></tfoot></table>'
+        : '<p class="muted">No finalized payrolls found for ' + year + '. Showing the figure entered on the 13th-month worksheet.</p>');
+
+    var overrideNote = (basicOverride != null && Math.abs(round2(basicOverride) - d.netBasicHist) > 0.01 && d.rows.length)
+      ? '<tr><td>Adjusted basic used for the 13th month (per worksheet)</td><td class="num">' + money(netBasic) + '</td></tr>'
+      : '';
+
+    var partB = '<h3>B. Computation (₱)</h3><table class="kv">' +
+      '<tr><td>Total basic pay for days worked</td><td class="num">' + money(d.totBasic) + '</td></tr>' +
+      (d.deductTardy ? '<tr><td>Less: tardiness</td><td class="num">' + (d.totTardy ? '(' + money(d.totTardy) + ')' : '–') + '</td></tr>' +
+        '<tr><td>Less: undertime</td><td class="num">' + (d.totUt ? '(' + money(d.totUt) + ')' : '–') + '</td></tr>' : '') +
+      '<tr><td>Net basic pay for the period</td><td class="num">' + money(d.netBasicHist) + '</td></tr>' +
+      overrideNote +
+      '<tr><td>13th month pay = ' + money(netBasic) + ' ÷ 12</td><td class="num big">' + money(pay) + '</td></tr>' +
+      '<tr><td>Withholding tax' + (taxable ? '' : ' (non-taxable: within the ₱90,000 exemption)') + '</td><td class="num">' + (taxable ? '(' + money(taxable) + ')' : money(0)) + '</td></tr>' +
+      (rel ? '<tr><td>Less: advance / 13th month already released</td><td class="num">(' + money(rel) + ')</td></tr>' : '') +
+      '<tr><td class="big">NET AMOUNT TO BE RELEASED</td><td class="num big">' + money(net) + '</td></tr></table>';
+
+    var partC = '<h3>C. Paid to you this year but NOT part of the 13th month (₱)</h3>' +
+      (partCbody
+        ? '<table><tbody>' + partCbody + '<tr><td><b>Total</b></td><td class="num"><b>' + money(d.partCtotal) + '</b></td></tr></tbody></table>' +
+          '<p class="muted">Under the law, 13th month pay counts only basic pay for days actually worked. The items above were already paid in full in your regular payrolls. Cash advances and loan releases are not pay and are not listed.</p>'
+        : '<p class="muted">No other pay recorded for this year.</p>');
+
+    var sign = '<div class="sign">' +
+      '<div><div class="ln">Prepared by — Finance</div></div>' +
+      '<div><div class="ln">Approved by — Management</div></div>' +
+      '<div><div class="ln">Received by — ' + esc(name(emp)) + '</div></div></div>';
+
+    return sty + '<div class="t13slip">' + hdr + info + partA + partB + partC + sign + '</div>';
   }
 
   function thirteenthRows(year) {

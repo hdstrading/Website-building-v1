@@ -15,9 +15,44 @@
   }
 
   var canManage = false;
+  var maintState = false;
 
-  function topbar(user) {
+  // --- System maintenance mode (super admin only) ---------------------------
+  function renderMaintBanner() {
+    var el = document.getElementById('maint-banner');
+    var btn = document.getElementById('tb-maint');
+    if (maintState) {
+      if (!el) {
+        el = document.createElement('div');
+        el.id = 'maint-banner';
+        el.style.cssText = 'position:fixed;top:0;left:0;right:0;z-index:9999;background:#b91c1c;color:#fff;' +
+          'text-align:center;font-weight:600;padding:7px 12px;font-size:13px;box-shadow:0 1px 4px rgba(0,0,0,.3)';
+        document.body.appendChild(el);
+        document.body.style.paddingTop = '34px';
+      }
+      el.innerHTML = '⚠ MAINTENANCE MODE IS ON — only super admins can use the system. Click “🛠 Maintenance” to turn it off.';
+      if (btn) { btn.textContent = '🛠 Maintenance: ON'; btn.style.background = '#b91c1c'; btn.style.color = '#fff'; }
+    } else {
+      if (el) { el.remove(); document.body.style.paddingTop = ''; }
+      if (btn) { btn.textContent = '🛠 Maintenance'; btn.style.background = ''; btn.style.color = ''; }
+    }
+  }
+  function toggleMaintenance() {
+    var turnOn = !maintState;
+    var msg = turnOn
+      ? 'Put the WHOLE system under maintenance?\n\nEveryone except super admins will be locked out (employees, payroll admins, finance, supervisors, auditors) until you turn it back off. Use this while you apply updates.'
+      : 'Turn maintenance mode OFF and let everyone back in?';
+    if (!confirm(msg)) return;
+    api('/api/admin/maintenance', { method: 'POST', body: JSON.stringify({ on: turnOn }) }).then(function (r) {
+      if (!r.ok) { alert((r.body && r.body.error) || 'Could not change maintenance mode.'); return; }
+      maintState = !!r.body.on;
+      renderMaintBanner();
+    });
+  }
+
+  function topbar(user, maintenance) {
     canManage = user.role === 'superadmin' || user.role === 'admin_payroll';
+    var isSuper = user.role === 'superadmin';
     var roleLabel = { superadmin: 'Super Admin', admin_payroll: 'Admin — Payroll', finance: 'Finance', auditor: 'Auditor (3rd-party)' }[user.role] || user.role;
     var bar = document.createElement('div');
     bar.className = 'topbar';
@@ -26,12 +61,18 @@
       (user.role === 'finance' ? '<span class="tb-ro">view-only</span>' : '') +
       '<span id="tb-status" class="tb-status"></span>' +
       (canManage ? '<button id="tb-access" class="tb-btn">Users &amp; Access<span id="tb-disputes" class="tb-badge" style="display:none"></span></button>' : '') +
+      (isSuper ? '<button id="tb-maint" class="tb-btn">🛠 Maintenance</button>' : '') +
       '<span class="tb-user">' + (user.fullName || user.email) + '</span>' +
       '<button id="tb-logout" class="tb-btn">Log out</button>';
     document.body.appendChild(bar);
     document.getElementById('tb-logout').addEventListener('click', function () {
       api('/api/auth/logout', { method: 'POST' }).then(function () { location.href = '/'; });
     });
+    if (isSuper) {
+      maintState = !!maintenance;
+      renderMaintBanner();
+      document.getElementById('tb-maint').addEventListener('click', toggleMaintenance);
+    }
     if (canManage) { document.getElementById('tb-access').addEventListener('click', openAccessPanel); refreshDisputeBadge(); }
     PH.storage.onStatus = function (s) {
       var el = document.getElementById('tb-status');
@@ -953,6 +994,16 @@
     api('/api/auth/me').then(function (me) {
       var user = me.body.user;
       if (!user) { location.href = '/'; return; }
+      // System under maintenance: everyone but super admins is locked out.
+      if (me.body.maintenance && user.role !== 'superadmin') {
+        overlay.innerHTML = '<div class="boot-card" style="max-width:420px;text-align:center">' +
+          '<div style="font-size:40px">🛠</div>' +
+          '<h2 style="margin:8px 0">System under maintenance</h2>' +
+          '<p style="color:#555">We’re applying updates right now. Please check back in a little while — your data is safe.</p>' +
+          '<p><a href="/">Back to sign in</a></p></div>';
+        api('/api/auth/logout', { method: 'POST' });
+        return;
+      }
       if (user.mustChangePassword) { location.href = '/'; return; } // set a new password first
       if (ADMIN.indexOf(user.role) < 0) { location.href = '/portal'; return; }
       return api('/api/company').then(function (c) {
@@ -963,7 +1014,7 @@
         PH.ui._setPrintCss(PH.PRINT_CSS || '');
         PH.onFinalize = onFinalize;
         PH.ui.render();
-        topbar(user);
+        topbar(user, me.body.maintenance);
         overlay.remove();
       });
     }).catch(function (e) {
