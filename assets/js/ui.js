@@ -2719,10 +2719,47 @@
         if (!emp) return;
         var basic = parseFloat(tr.querySelector('.t13-basic').value) || 0;
         var released = parseFloat(tr.querySelector('.t13-rel').value) || 0;
-        printHTML('13th Month Pay Slip — ' + name(emp) + ' ' + year,
-          thirteenthSlipHTML(emp, year, basic, released));
+        thirteenthSlipDialog(emp, year, basic, released);
       });
     });
+  }
+
+  // Ask whether to add an editable "Authorization to deduct" block before
+  // printing the slip (e.g. to recover an overpayment or cash advance from the
+  // 13th month pay). The amount entered is deducted from the net on the slip.
+  function thirteenthSlipDialog(emp, year, basic, released) {
+    var defText = 'I, ' + name(emp) + ', acknowledge the amount stated above and authorize ' +
+      ((S.db.meta.company && S.db.meta.company.name) || 'the company') +
+      ' to deduct it from my 13th month pay.';
+    var body =
+      '<label class="chk" style="display:flex;gap:8px;align-items:center;margin-bottom:8px">' +
+      '<input type="checkbox" name="authOn"> Include an “Authorization to deduct” block</label>' +
+      '<div data-authfields style="display:none;border-top:1px solid #e2e6ee;padding-top:10px">' +
+      '<label class="fld"><span class="fld-label">Amount to deduct (₱)</span>' +
+      '<input type="number" step="0.01" name="authAmt" value="0" style="width:160px"></label>' +
+      '<label class="fld" style="display:block;margin-top:8px"><span class="fld-label">Reason / authorization wording (editable)</span>' +
+      '<textarea name="authText" rows="5" style="width:100%">' + esc(defText) + '</textarea></label>' +
+      '<p class="sub" style="margin-top:6px">The amount is deducted from the net 13th month pay on the slip, and a signature line for ' +
+      esc(name(emp)) + ' is added below the wording.</p></div>';
+
+    var ov = modal('13th Month Pay Slip — ' + esc(name(emp)), body, function (form) {
+      var auth = null;
+      if (form.querySelector('[name=authOn]').checked) {
+        auth = {
+          amount: parseFloat(form.querySelector('[name=authAmt]').value) || 0,
+          text: form.querySelector('[name=authText]').value || ''
+        };
+      }
+      printHTML('13th Month Pay Slip — ' + name(emp) + ' ' + year,
+        thirteenthSlipHTML(emp, year, basic, released, auth));
+      return true;
+    }, '', '');
+    // Rename the default Save button to "Print slip" and toggle the auth fields.
+    var saveBtn = ov.querySelector('[data-save]');
+    if (saveBtn) saveBtn.textContent = 'Print slip';
+    var chk = ov.querySelector('[name=authOn]');
+    var fields = ov.querySelector('[data-authfields]');
+    chk.addEventListener('change', function () { fields.style.display = chk.checked ? 'block' : 'none'; });
   }
 
   // ---- Per-employee 13th-month computation slip ----------------------------
@@ -2784,7 +2821,7 @@
   }
   function dMedium(x) { if (!x) return '—'; var dt = new Date(x + 'T00:00:00'); return isNaN(dt.getTime()) ? x : dt.toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' }); }
 
-  function thirteenthSlipHTML(emp, year, basicOverride, released) {
+  function thirteenthSlipHTML(emp, year, basicOverride, released, auth) {
     var round2 = PH.statutory.round2;
     var d = thirteenthSlipData(emp, year);
     // The figure the 13th month is actually computed on: the admin's edited
@@ -2794,7 +2831,8 @@
     var pay = round2(netBasic / 12);
     var taxable = round2(Math.max(0, pay - TAX_EXEMPT_13TH));
     var rel = round2(released || 0);
-    var net = round2(pay - taxable - rel);
+    var authAmt = (auth && auth.amount) ? round2(auth.amount) : 0;
+    var net = round2(pay - taxable - rel - authAmt);
     var co = S.db.meta.company || {};
 
     var partARows = d.rows.map(function (r) {
@@ -2864,6 +2902,7 @@
       '<tr><td>13th month pay = ' + money(netBasic) + ' ÷ 12</td><td class="num big">' + money(pay) + '</td></tr>' +
       '<tr><td>Withholding tax' + (taxable ? '' : ' (non-taxable: within the ₱90,000 exemption)') + '</td><td class="num">' + (taxable ? '(' + money(taxable) + ')' : money(0)) + '</td></tr>' +
       (rel ? '<tr><td>Less: advance / 13th month already released</td><td class="num">(' + money(rel) + ')</td></tr>' : '') +
+      (authAmt ? '<tr><td>Less: authorized deduction (see authorization below)</td><td class="num">(' + money(authAmt) + ')</td></tr>' : '') +
       '<tr><td class="big">NET AMOUNT TO BE RELEASED</td><td class="num big">' + money(net) + '</td></tr></table>';
 
     var partC = '<h3>C. Paid to you this year but NOT part of the 13th month (₱)</h3>' +
@@ -2872,12 +2911,24 @@
           '<p class="muted">Under the law, 13th month pay counts only basic pay for days actually worked. The items above were already paid in full in your regular payrolls. Cash advances and loan releases are not pay and are not listed.</p>'
         : '<p class="muted">No other pay recorded for this year.</p>');
 
+    // Optional, editable "Authorization to deduct" block (wording supplied by the
+    // admin in the dialog). Includes the amount and a signature line.
+    var authBlock = '';
+    if (auth && (authAmt || (auth.text && auth.text.trim()))) {
+      authBlock = '<h3>Authorization to deduct</h3>' +
+        (authAmt ? '<p style="margin:4px 0"><b>Amount authorized for deduction: ' + money(authAmt) + '</b></p>' : '') +
+        '<p style="font-size:11px;white-space:pre-wrap">' + esc(auth.text || '') + '</p>' +
+        '<div style="margin-top:30px;font-size:11px"><span style="display:inline-block;min-width:260px;border-top:1px solid #333;padding-top:3px">' +
+        esc(name(emp)) + ' — signature over printed name</span>' +
+        '<span style="display:inline-block;margin-left:30px;border-top:1px solid #333;padding-top:3px;min-width:140px">Date</span></div>';
+    }
+
     var sign = '<div class="sign">' +
       '<div><div class="ln">Prepared by — Finance</div></div>' +
       '<div><div class="ln">Approved by — Management</div></div>' +
       '<div><div class="ln">Received by — ' + esc(name(emp)) + '</div></div></div>';
 
-    return sty + '<div class="t13slip">' + hdr + info + partA + partB + partC + sign + '</div>';
+    return sty + '<div class="t13slip">' + hdr + info + partA + partB + partC + authBlock + sign + '</div>';
   }
 
   function thirteenthRows(year) {
